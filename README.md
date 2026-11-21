@@ -126,6 +126,8 @@ When added messages include Antigravity replies, Pi shows a notice. Pi records t
 
 Rebuilding history needs an Antigravity runtime whose storage format this provider has tested: currently ACP 1.5.0 on Apple silicon macOS. On other runtimes, new sessions and prompts that continue unchanged history still work, but a prompt that needs rebuilt history fails with a `history_unsupported` error. `/antigravity-acp doctor` shows which case applies and the most recent history operation.
 
+Each model reports a context window of 148,000 tokens, although the models accept about 1M. Antigravity replaces a conversation's history with its own summary once it passes a limit somewhere between 148,852 and 160,615 tokens, measured on ACP 1.5.0, and ACP offers no way to change that limit. The smaller window makes Pi compact first, so the conversation continues from Pi's summary, or your compaction extension's, rather than Antigravity's.
+
 A parallel tool batch that has to be rebuilt lists its results in call order, and any message you sent while the tools ran comes after the results. Every message and result is kept.
 
 ## Development

@@ -9,6 +9,13 @@ export const PROVIDER_ID = "antigravity-acp";
 export const API_ID = "antigravity-acp";
 
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } as const;
+/**
+ * Context reported to Pi. The models accept about 1M tokens, but Antigravity's harness replaces a
+ * conversation's history with its own summary once an inference reports more context than its compaction
+ * limit, which ACP cannot change. On 1.5.0 with gemini-3.8-flash it did not compact at 148,852 tokens and
+ * did at 160,615. Reporting a window below that lets Pi's compaction run first.
+ */
+const CONTEXT_WINDOW = 148_000;
 type Effort = "low" | "medium" | "high" | "xhigh";
 type Variants = Partial<Record<Effort, string>>;
 
@@ -244,7 +251,7 @@ function baseModel(
 		...(thinkingLevelMap ? { thinkingLevelMap } : {}),
 		input: ["text", "image"],
 		cost: costRatesFor(id),
-		contextWindow: 1_000_000,
+		contextWindow: CONTEXT_WINDOW,
 		maxTokens: 65_536,
 	};
 }
