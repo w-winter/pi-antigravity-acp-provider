@@ -31,7 +31,11 @@ describe("history claims", () => {
 	it("ignores timestamps, usage and thinking text that display extensions rewrite", () => {
 		const relabelled: ConversationMessage[] = [
 			user("question", 99),
-			assistant([{ type: "thinking", thinking: "**Planning** plan" }, { type: "text", text: "answer" }, call("c1")], { timestamp: 50 }),
+			// model-aware-compaction raises a reply's totalTokens past the context window to force compaction.
+			assistant([{ type: "thinking", thinking: "**Planning** plan" }, { type: "text", text: "answer" }, call("c1")], {
+				timestamp: 50,
+				usage: { input: 9, output: 9, cacheRead: 9, cacheWrite: 0, totalTokens: 1_048_577, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+			}),
 			result("c1", "contents", "read", { timestamp: 51 }),
 		];
 		expect(new HistoryClaims(relabelled).digest(3)).toBe(new HistoryClaims(base).digest(3));
