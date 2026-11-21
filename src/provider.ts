@@ -29,7 +29,7 @@ export function createAntigravityProvider(runtime = new AntigravityRuntime()): A
 				loginLabel: "Sign in with Google",
 				async login(interaction) {
 					interaction.notify({ type: "progress", message: "Starting Antigravity Google login…" });
-					await runtime.loginGoogle(
+					await runtime.account.loginGoogle(
 						interaction.signal,
 						(message) => interaction.notify({ type: "progress", message }),
 						{
@@ -75,7 +75,7 @@ export function createAntigravityProvider(runtime = new AntigravityRuntime()): A
 					});
 					if (!key.trim()) throw new Error("Gemini API key is required");
 					interaction.notify({ type: "progress", message: "Verifying Gemini API key…" });
-					await runtime.verifyApiKey(key.trim(), interaction.signal, (message) =>
+					await runtime.account.verifyApiKey(key.trim(), interaction.signal, (message) =>
 						interaction.notify({ type: "progress", message }),
 					);
 					return { type: "api_key", key: key.trim() };
@@ -125,7 +125,7 @@ export function createAntigravityProvider(runtime = new AntigravityRuntime()): A
 						: undefined;
 			let discovered;
 			try {
-				discovered = projectModels(await runtime.discoverModels(key, context.signal));
+				discovered = projectModels(await runtime.account.discoverModels(key, context.signal));
 			} catch {
 				// Startup refresh must not hide the conservative offline catalog when
 				// authentication is absent, expired, or temporarily unavailable.

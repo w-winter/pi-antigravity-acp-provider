@@ -10,7 +10,7 @@ A first-class [Pi](https://github.com/earendil-works/pi) provider for **Google A
 - Uses ACP protocol v1 and the official TypeScript SDK.
 - Collapses Antigravity's effort-qualified IDs into one entry per model; Pi's Shift+Tab reasoning control selects low/medium/high and, where advertised, xhigh dynamically.
 - Estimates token costs from known model-family catalog rates; these are reference estimates, not Antigravity subscription charges.
-- Supports Pi streaming, cancellation, usage/quota metadata, lifecycle cleanup, and persisted ACP session restoration across Pi restarts.
+- Supports Pi streaming, cancellation, usage/quota metadata and lifecycle cleanup. Pi forks, `/tree` navigation, compaction and reopened sessions continue from the history Pi selected, with the tool calls and results recorded as structured history. See [Session history and branching](#session-history-and-branching).
 - Routes compatible Pi tools through an authenticated loopback MCP bridge; doctor/status names omitted tools and their reasons.
 - Supports persisted `default`, `auto-edit`, and `yolo` Antigravity permission modes. The requested default is `yolo`; switching to a prompting mode retains the single-use, fail-closed Pi permission broker.
 - Advertises no ACP filesystem or terminal client capabilities.
@@ -98,11 +98,11 @@ On macOS the Antigravity server keeps the consumer token in the login keychain (
 /antigravity-acp tool-activity [off|compact|full]
 ```
 
-Permission, runtime-update, and tool-activity modes are saved in `$PI_CODING_AGENT_DIR/antigravity-acp-provider/config.json` (where `PI_CODING_AGENT_DIR` defaults to `~/.pi/agent`). Runtime updates default to `automatic` (only provider-managed installations are replaced), and `toolActivity` defaults to `compact` (one line per Antigravity `tool_call` start; `off` hides them, `full` includes all updates and details). ACP session bindings are saved beside the config in `sessions.json`.
+Permission, runtime-update, and tool-activity modes are saved in `$PI_CODING_AGENT_DIR/antigravity-acp-provider/config.json` (where `PI_CODING_AGENT_DIR` defaults to `~/.pi/agent`). Runtime updates default to `automatic` (only provider-managed installations are replaced), and `toolActivity` defaults to `compact` (one line per Antigravity `tool_call` start; `off` hides them, `full` includes all updates and details). Records of the Antigravity conversations each Pi session uses are saved beside the config in `native-sessions.json`, with receipts in `native-history/` and a log of history operations in `history-events.jsonl`.
 
 On first use of a custom profile without a config, existing permission/update settings are copied from the default agent directory (or the legacy Gemini-provider config). Existing custom configs are never overwritten, and saved sessions are not copied. **Custom Pi profiles do not isolate Antigravity accounts or managed runtimes:** Antigravity's OAuth credentials and runtime installation remain in their shared locations.
 
-`logout`/`account` clears local Antigravity credentials and saved ACP sessions. Run Pi's `/logout` afterward to remove the Pi credential marker, then `/login` for the new account. `update` checks the official registry and installs the latest approved release from the provider's signed runtime catalog. If the registry is newer than the catalog, it reports the pending version and uses the latest signed release without downgrading an already newer managed runtime. See [`docs/RUNTIME-UPDATES.md`](docs/RUNTIME-UPDATES.md).
+`logout`/`account` clears local Antigravity credentials and empties `native-sessions.json`. Antigravity's own conversation files stay on disk. Run Pi's `/logout` afterward to remove the Pi credential marker, then `/login` for the new account. `update` checks the official registry and installs the latest eligible release from the provider's signed runtime catalog. On platforms with a build tested for native history, the provider waits for newer builds to qualify before installing them. See [Runtime updates](docs/RUNTIME-UPDATES.md).
 
 `quota` shows each Antigravity quota group with the remaining percentage and UTC reset time of each limit, then this Pi process's token totals. The provider reads the quota by sending Antigravity's own `/usage` command to a separate short-lived ACP process, which runs no model turn and removes the short-lived conversation it creates once that process exits; the result is cached for 60 seconds. Other Pi extensions can request the same snapshot:
 
@@ -111,6 +111,20 @@ pi.events.emit("antigravity-acp:quota:request", { reply: (result) => { /* ... */
 ```
 
 `reply` is called exactly once per emitted request object, even when several provider instances share the event bus, with `{ ok: true, quota }` or `{ ok: false, error }`. `quota` is an `AntigravityQuotaSnapshot`, exported as a type by the package: `{ at: number; groups: { displayName: string; buckets: { window: string; remainingFraction: number; resetTime?: string }[] }[] }`. `at` is the read time in epoch milliseconds, `window` is `weekly`, `5h`, or the server's label for any other limit, `remainingFraction` has 1% precision, and `resetTime` is ISO 8601 at minute precision.
+
+## Session history and branching
+
+Antigravity keeps each conversation in its own database under `~/.gemini/antigravity-acp/conversations`. The provider records which of those conversations contains which part of a Pi session's history, so a new prompt continues exactly the history Pi selected:
+
+- When the selected history is what an Antigravity conversation already holds, the provider resumes that conversation, including after a Pi restart.
+- After `/fork`, `/tree` navigation, compaction, or an edit to earlier messages, the provider creates a new Antigravity conversation. It copies the longest part of an earlier conversation that still matches the selected history, then adds the rest of Pi's selected messages as structured history: user text and images, assistant text, tool calls and their results. Copying never changes the earlier conversation, so returning to another branch finds its own history. Antigravity's system prompt names the conversation, so the first prompt in a new conversation is not served from the model's prompt cache. Later prompts in it are.
+- Historical tool calls are never run again. A call with no selected result is recorded as an error that says no result was present. A result whose call is outside the selected history, a permission decision, and another provider's thinking are kept as labeled text.
+
+When added messages include Antigravity replies, Pi shows a notice. Pi records the text, tool calls and results of those replies. Antigravity's thoughts and the steps of its own built-in tools exist only in Antigravity's conversation, so a rebuilt conversation lacks them. The notice lists how many messages kept their original records and how many were added from Pi. A session last used with an earlier version of this provider gets this notice the first time it continues, because that version kept no records that match its conversations to Pi's history.
+
+Rebuilding history needs an Antigravity runtime whose storage format this provider has tested: currently ACP 1.5.0 on Apple silicon macOS. On other runtimes, new sessions and prompts that continue unchanged history still work, but a prompt that needs rebuilt history fails with a `history_unsupported` error. `/antigravity-acp doctor` shows which case applies and the most recent history operation.
+
+A parallel tool batch that has to be rebuilt lists its results in call order, and any message you sent while the tools ran comes after the results. Every message and result is kept.
 
 ## Development
 
@@ -133,11 +147,11 @@ CI checks Node 22.19.0 and 24, including typechecking, unit tests, packed instal
 
 Prompts are bounded by inactivity, not total turn duration: streaming progress resets a 10-minute idle window. An outstanding native tool, parked Pi tool, or permission request gets a **finite 60-minute no-progress window** instead, so long work survives the former two-minute Pi-tool deadline without making stuck tools wait forever. Cancellation still sends `session/cancel`, answers parked requests, and closes an unresponsive agent after its 1.5-second grace period. The interactive permission broker retains its two-minute response limit. Integrations can override `promptIdleTimeoutMs` and `promptWorkIdleTimeoutMs` in connection options with positive finite durations; initialize/auth/session-setup deadlines are unchanged.
 
-Antigravity 1.4.5 also has its own three-minute MCP call deadline, independent of the provider's watchdog. If the ACP prompt ends while Pi is still executing a tool, the provider releases the abandoned ACP requests. A late Pi result is then included in a new prompt instead of leaving Pi waiting on an already-ended continuation; cancellation remains available. This recovery does not extend Antigravity's MCP deadline.
+Antigravity 1.4.5 also has its own three-minute MCP call deadline, independent of the provider's watchdog. If the ACP prompt ends while Pi is still executing a tool, the provider releases the abandoned ACP requests. A late Pi result then becomes part of the history rebuilt for a new prompt instead of leaving Pi waiting on an already-ended continuation. The tool does not run again, and cancellation remains available. This recovery does not extend Antigravity's MCP deadline.
 
 Warm ACP bindings are bounded by a default capacity of four and a five-minute idle expiry. Active prompts and parked tool/permission requests are not evicted; saved session records remain available for later restoration.
 
-System instructions are kept outside truncated conversation history. Instructions larger than 256 KiB UTF-8 fail clearly rather than being silently shortened. ACP has no mid-prompt system-update RPC: an instruction change received with tool/permission results finishes the existing prompt under its original instructions, then forces reconstruction before the next prompt. Such a stale binding is not persisted for restoration.
+System instructions travel separately from conversation history. Instructions larger than 256 KiB UTF-8 fail clearly rather than being silently shortened. ACP has no mid-prompt system-update RPC, so an instruction change received with tool or permission results finishes the existing prompt under its original instructions. The next prompt rebuilds the selected history and sends the new instructions with it.
 
 When Antigravity reports that the account's quota is exhausted, the turn ends with `stopReason: "error"` and `Antigravity quota exceeded for <model>. Resets at <ISO 8601 time>.` (the reset part is omitted when Antigravity gives none). Pi does not retry quota errors automatically. The failed turn is not saved, and the ACP session stays warm for the next prompt.
 

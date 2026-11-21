@@ -7,7 +7,15 @@ export type AntigravityAcpErrorCode =
 	| "spawn"
 	| "timeout"
 	| "process_exit"
-	| "invalid_input";
+	| "invalid_input"
+	/** The runtime, storage contract or a required record type is not qualified for history reconstruction. */
+	| "history_unsupported"
+	/** Selected Pi history or a required native dependency cannot be recovered or verified. */
+	| "history_unavailable"
+	/** A stale owner, duplicate callback or superseded publication. */
+	| "history_conflict"
+	/** Reading, writing or installing native history or its records failed. */
+	| "history_io";
 
 export class AntigravityAcpError extends Error {
 	constructor(

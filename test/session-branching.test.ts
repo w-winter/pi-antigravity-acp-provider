@@ -1,0 +1,237 @@
+import { normalizeContext, type AssistantMessage, type Context, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Type } from "typebox";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { AntigravityAcpConnection } from "../src/acp/connection.js";
+import type { PiSessionRegistration } from "../src/history-sync.js";
+import { AntigravityRuntime, PERMISSION_RESULT_KIND, PERMISSION_TOOL_NAME } from "../src/runtime.js";
+import type { PiEventWriter } from "../src/stream/pi-events.js";
+import { testHistory, type TestHistory } from "./helpers/native-history.js";
+
+// Synthetic ACP processes and an in-memory native store: these tests check which
+// history the provider asks to copy or import, not Antigravity's storage format.
+const fakeAgent = fileURLToPath(new URL("./fixtures/fake-agent.mjs", import.meta.url));
+const model: Model<"antigravity-acp"> = { id: "gemini-test", name: "Test", api: "antigravity-acp", provider: "antigravity-acp", baseUrl: "", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1_000_000, maxTokens: 8192 };
+const tools = [{ name: "echo", description: "Echo", parameters: Type.Object({ text: Type.String() }) }];
+const runtimes: AntigravityRuntime[] = [];
+const roots: string[] = [];
+
+afterEach(async () => {
+	await Promise.all(runtimes.splice(0).map((runtime) => runtime.close()));
+	for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
+function setup(history: TestHistory = testHistory()) {
+	roots.push(history.root);
+	const runtime = new AntigravityRuntime((options) => {
+		const connection = new AntigravityAcpConnection({ ...options, command: process.execPath, args: [fakeAgent] });
+		// Each prompt appends native records, so receipts and exact-tip checks see real growth.
+		const prompt = connection.prompt.bind(connection);
+		connection.prompt = async (request, signal) => {
+			history.native.write(request.sessionId, 2);
+			return prompt(request, signal);
+		};
+		return connection;
+	}, "yolo", history);
+	runtimes.push(runtime);
+	return { runtime, history };
+}
+
+function register(runtime: AntigravityRuntime, registration: Partial<PiSessionRegistration> & { piSessionId: string }): void {
+	runtime.registerPiSession({
+		sessionFile: `/sessions/${registration.piSessionId}.jsonl`, cwd: process.cwd(),
+		parentSessionFile: undefined, parentPiSessionId: undefined, notify: undefined, ...registration,
+	});
+}
+
+async function drain(writer: PiEventWriter): Promise<AssistantMessage> {
+	for await (const _event of writer.stream) void _event;
+	return writer.message;
+}
+
+function turn(runtime: AntigravityRuntime, messages: Context["messages"], sessionId: string, signal?: AbortSignal) {
+	const options: SimpleStreamOptions = { sessionId, apiKey: "test-key" };
+	if (signal) options.signal = signal;
+	return drain(runtime.stream(model, normalizeContext({ tools, messages }), options));
+}
+
+const user = (content: string, timestamp = 1): Context["messages"][number] => ({ role: "user", content, timestamp });
+
+function generations(history: TestHistory, piSessionId: string) {
+	return history.catalog.generations().filter((record) => record.owner.kind !== "api" && record.owner.piSessionId === piSessionId);
+}
+
+/** One completed exchange with a Pi tool call: [user, tool slice, result, final reply]. */
+async function toolExchange(runtime: AntigravityRuntime, sessionId: string): Promise<Context["messages"]> {
+	const prompt = user("use bridge");
+	const slice = await turn(runtime, [prompt], sessionId);
+	const call = slice.content.find((block) => block.type === "toolCall");
+	if (call?.type !== "toolCall") throw new Error("missing tool call");
+	const result = { role: "toolResult" as const, toolCallId: call.id, toolName: call.name, content: [{ type: "text" as const, text: "TOOL_OUTPUT" }], isError: false, timestamp: 2 };
+	const reply = await turn(runtime, [prompt, slice, result], sessionId);
+	expect(reply.stopReason).toBe("stop");
+	return [prompt, slice, result, reply];
+}
+
+describe("session branching", () => {
+	it("forks after a completed tool turn by copying the parent's verified prefix into an independent child", async () => {
+		const { runtime, history } = setup();
+		register(runtime, { piSessionId: "parent" });
+		const shared = await toolExchange(runtime, "parent");
+		const parentNext = await turn(runtime, [...shared, user("parent only", 3)], "parent");
+		expect(history.native.materialized).toEqual([]);
+
+		register(runtime, { piSessionId: "child", parentSessionFile: "/sessions/parent.jsonl" });
+		const childReply = await turn(runtime, [...shared, user("child only", 3)], "child");
+		expect(childReply.stopReason).toBe("stop");
+		const [parentGeneration] = generations(history, "parent");
+		const [childGeneration] = generations(history, "child");
+		expect(history.native.materialized).toHaveLength(1);
+		expect(history.native.materialized[0]).toMatchObject({
+			destinationId: childGeneration?.nativeSessionId,
+			prefix: { sourceId: parentGeneration?.nativeSessionId, boundary: { steps: 2 } },
+			records: [],
+		});
+		expect(childGeneration?.source).toEqual({ nativeSessionId: parentGeneration?.nativeSessionId, receiptCount: 4 });
+
+		// The parent keeps appending to its own conversation; nothing the child did is copied into it.
+		const parentAgain = await turn(runtime, [...shared, user("parent only", 3), parentNext, user("parent again", 4)], "parent");
+		expect(parentAgain.stopReason).toBe("stop");
+		expect(history.native.materialized).toHaveLength(1);
+		expect(generations(history, "parent")).toHaveLength(1);
+	});
+
+	it("copies an earlier tree point and resumes the newer branch tip without copying when returning to it", async () => {
+		const { runtime, history } = setup();
+		register(runtime, { piSessionId: "tree" });
+		const first = await turn(runtime, [user("a")], "tree");
+		const second = await turn(runtime, [user("a"), first, user("b", 2)], "tree");
+		const [original] = generations(history, "tree");
+
+		await turn(runtime, [user("a"), first, user("c", 2)], "tree");
+		expect(history.native.materialized).toHaveLength(1);
+		expect(history.native.materialized[0]).toMatchObject({ prefix: { sourceId: original?.nativeSessionId, boundary: { steps: 2 } }, records: [] });
+
+		await turn(runtime, [user("a"), first, user("b", 2), second, user("d", 3)], "tree");
+		expect(history.native.materialized).toHaveLength(1);
+		expect((await runtime.snapshot()).processes[0]?.sessionId).toBe(original?.nativeSessionId);
+	});
+
+	it("does not resume native records written after the last verified reply when a prompt was aborted", async () => {
+		const { runtime, history } = setup();
+		register(runtime, { piSessionId: "abort" });
+		const first = await turn(runtime, [user("a")], "abort");
+		const controller = new AbortController();
+		const stuck = turn(runtime, [user("a"), first, user("native stuck", 2)], "abort", controller.signal);
+		await vi.waitFor(async () => expect((await runtime.snapshot()).processes[0]?.alive).toBe(true));
+		setTimeout(() => controller.abort(), 50);
+		expect((await stuck).stopReason).toBe("aborted");
+
+		const [generation] = generations(history, "abort");
+		const retried = await turn(runtime, [user("a"), first, user("native stuck again", 3)], "abort");
+		expect(retried.stopReason).toBe("stop");
+		expect(history.native.materialized).toHaveLength(1);
+		expect(history.native.materialized[0]).toMatchObject({ prefix: { sourceId: generation?.nativeSessionId, boundary: { steps: 2 } }, records: [] });
+	});
+
+	it("treats a copied Pi file with the same session ID as a read-only source", async () => {
+		const history = testHistory();
+		const first = setup(history);
+		register(first.runtime, { piSessionId: "copied", sessionFile: "/sessions/original.jsonl" });
+		const reply = await turn(first.runtime, [user("a")], "copied");
+		await first.runtime.close();
+
+		const second = setup(history);
+		register(second.runtime, { piSessionId: "copied", sessionFile: "/sessions/copy.jsonl" });
+		await turn(second.runtime, [user("a"), reply, user("b", 2)], "copied");
+		const original = history.catalog.generations().find((record) => record.owner.kind === "pi-file" && record.owner.sessionFile === "/sessions/original.jsonl");
+		expect(history.native.materialized).toHaveLength(1);
+		expect(history.native.materialized[0]?.prefix?.sourceId).toBe(original?.nativeSessionId);
+	});
+
+	it("resumes the same conversation after a runtime restart when the selected history is its verified tip", async () => {
+		const history = testHistory();
+		const first = setup(history);
+		register(first.runtime, { piSessionId: "restart" });
+		const reply = await turn(first.runtime, [user("a")], "restart");
+		const [generation] = generations(history, "restart");
+		await first.runtime.close();
+
+		const second = setup(history);
+		register(second.runtime, { piSessionId: "restart" });
+		expect((await turn(second.runtime, [user("a"), reply, user("b", 2)], "restart")).stopReason).toBe("stop");
+		expect(history.native.materialized).toEqual([]);
+		expect((await second.runtime.snapshot()).processes[0]).toMatchObject({ sessionId: generation?.nativeSessionId, restored: true });
+	});
+
+	it("reports which Antigravity details an imported history could not carry", async () => {
+		const { runtime, history } = setup();
+		const notify = vi.fn();
+		register(runtime, { piSessionId: "notice", notify });
+		const first = await turn(runtime, [user("a")], "notice");
+		await turn(runtime, [user("edited"), first, user("next", 2)], "notice");
+		expect(notify).toHaveBeenCalledTimes(1);
+		expect(notify.mock.calls[0]?.[0]).toMatch(/0 messages kept their native records and 2 were imported.*native-only details/su);
+		expect((await runtime.snapshot()).historyEvents).toMatchObject({ latest: { stage: "materialized", level: "info" }, writeError: null });
+		expect(fs.readFileSync(path.join(history.root, "history-events.jsonl"), "utf8")).toContain("\"stage\":\"materialized\"");
+	});
+
+	it("keeps fresh and warm turns on an unqualified runtime but refuses to rebuild history", async () => {
+		const { runtime } = setup(testHistory({ qualified: false }));
+		register(runtime, { piSessionId: "unqualified" });
+		const first = await turn(runtime, [user("a")], "unqualified");
+		expect((await turn(runtime, [user("a"), first, user("b", 2)], "unqualified")).stopReason).toBe("stop");
+		const rebuilt = await turn(runtime, [user("edited"), first, user("b", 2)], "unqualified");
+		expect(rebuilt.stopReason).toBe("error");
+		expect(rebuilt.errorMessage).toContain("test runtime is not qualified");
+	});
+
+	it("never lets a one-off request deliver results into a persistent session's parked prompt", async () => {
+		const { runtime } = setup();
+		register(runtime, { piSessionId: "owner" });
+		const messages = [user("request permission")];
+		const parked = await turn(runtime, messages, "owner");
+		const call = parked.content.find((block) => block.type === "toolCall");
+		if (call?.type !== "toolCall") throw new Error("missing permission tool call");
+		const answer = { role: "toolResult" as const, toolCallId: call.id, toolName: PERMISSION_TOOL_NAME,
+			content: [{ type: "text" as const, text: "Allowed" }], isError: false, timestamp: 2,
+			details: { kind: PERMISSION_RESULT_KIND, requestId: call.id, optionId: "allow-once", cancelled: false } };
+
+		const copied = await drain(runtime.stream(model, normalizeContext({ tools, messages: [...messages, parked, answer] }),
+			{ sessionId: "owner", cacheRetention: "none", apiKey: "test-key" }));
+		expect(copied.stopReason).toBe("stop");
+		const owner = (await runtime.snapshot()).processes.find((process) => process.key === "sid:owner");
+		expect(owner?.waitingForPermission).toBe(true);
+	});
+
+	it("delivers racing identical tool results once and rejects the duplicate without replacing the running prompt", async () => {
+		const { runtime, history } = setup();
+		register(runtime, { piSessionId: "race" });
+		const prompt = user("use bridge");
+		const slice = await turn(runtime, [prompt], "race");
+		const call = slice.content.find((block) => block.type === "toolCall");
+		if (call?.type !== "toolCall") throw new Error("missing tool call");
+		const result = { role: "toolResult" as const, toolCallId: call.id, toolName: call.name, content: [{ type: "text" as const, text: "TOOL_OUTPUT" }], isError: false, timestamp: 2 };
+
+		const [first, second] = await Promise.all([turn(runtime, [prompt, slice, result], "race"), turn(runtime, [prompt, slice, result], "race")]);
+		expect([first.stopReason, second.stopReason].sort()).toEqual(["error", "stop"]);
+		const [reply, duplicate] = first.stopReason === "stop" ? [first, second] : [second, first];
+		expect(duplicate.errorMessage).toContain("already delivered");
+
+		const next = await turn(runtime, [prompt, slice, result, reply, user("next", 3)], "race");
+		expect(next.stopReason).toBe("stop");
+		expect(history.native.materialized).toEqual([]);
+	});
+
+	it("gives requests that disable continuation a private conversation that is never catalogued", async () => {
+		const { runtime, history } = setup();
+		const reply = await drain(runtime.stream(model, { messages: [user("a")] }, { sessionId: "warm", apiKey: "test-key", disableContinuation: true }));
+		expect(reply.stopReason).toBe("stop");
+		expect(history.catalog.generations()).toEqual([]);
+		await vi.waitFor(() => expect(history.native.discarded).toHaveLength(1));
+	});
+});

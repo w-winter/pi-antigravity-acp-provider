@@ -9,13 +9,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { generationsFor, testHistory, type TestHistory } from "./helpers/native-history.js";
 import { AntigravityAcpConnection } from "../src/acp/connection.js";
-import { AcpSessionStore } from "../src/acp/session-store.js";
 import { AntigravityRuntime, PERMISSION_TOOL_NAME, PERMISSION_RESULT_KIND } from "../src/runtime.js";
 import type { PermissionMode } from "../src/config.js";
 import type { AntigravityQuotaSnapshot } from "../src/acp/usage-quota.js";
 import type { PiEventWriter } from "../src/stream/pi-events.js";
 import { piToolFingerprint, PiMcpBridge } from "../src/mcp/bridge.js";
+import { awaitContinuation, requestPermission, requestPiTool } from "../src/turn.js";
 
 const fakeAgent = fileURLToPath(new URL("./fixtures/fake-agent.mjs", import.meta.url));
 const model: Model<"antigravity-acp"> = { id: "gemini-test", name: "Test", api: "antigravity-acp", provider: "antigravity-acp", baseUrl: "", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1000000, maxTokens: 8192 };
@@ -30,26 +31,81 @@ afterEach(async () => {
 function setup(
 	scenario?: string,
 	mode: PermissionMode = "yolo",
-	store?: AcpSessionStore,
+	store?: TestHistory,
 	runtimeOptions?: { maxBindings?: number; idleMs?: number },
 ) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "acp-runtime-safety-")); roots.push(root);
 	const log = path.join(root, "calls.jsonl"); fs.writeFileSync(log, "");
 	const connections: AntigravityAcpConnection[] = [];
+	const history = store ?? testHistory();
 	const runtime = new AntigravityRuntime((options) => {
 		const connection = new AntigravityAcpConnection({ ...options, command: process.execPath,
 			args: [fakeAgent, ...(scenario ? [scenario] : [])], env: { ...process.env, FAKE_AGENT_LOG_FILE: log } });
+		// Each prompt appends native records, so receipts and exact-tip checks see real growth.
+		const prompt = connection.prompt.bind(connection);
+		connection.prompt = async (request, signal) => {
+			history.native.write(request.sessionId, 2);
+			return prompt(request, signal);
+		};
 		connections.push(connection); return connection;
-	}, mode, store, runtimeOptions);
+	}, mode, history, runtimeOptions);
 	runtimes.push(runtime);
 	const entries = () => fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { method: string; prompt?: unknown; mode?: string });
-	return { root, runtime, connections, entries };
+	return { root, runtime, connections, entries, history };
 }
 async function drain(writer: PiEventWriter) { for await (const _event of writer.stream) void _event; return writer.message; }
 function turn(runtime: AntigravityRuntime, messages: Context["messages"], sessionId = "safety") {
 	return drain(runtime.stream(model, { messages }, { sessionId, apiKey: "test-key" }));
 }
 const user = (content: string, timestamp = 1): Context["messages"][number] => ({ role: "user", content, timestamp });
+
+describe("selected history regressions", () => {
+	it("does not deliver a matching tool result to a prompt on a changed prefix", async () => {
+		const { runtime, history } = setup();
+		const first = await drain(runtime.stream(model, { tools, messages: [user("use bridge")] }, { sessionId: "branch", apiKey: "test-key" }));
+		const call = first.content.find((block) => block.type === "toolCall");
+		if (call?.type !== "toolCall") throw new Error("missing call");
+		const resumed = await drain(runtime.stream(model, { tools, messages: [
+			user("changed branch"), first,
+			{ role: "toolResult", toolCallId: call.id, toolName: call.name,
+				content: [{ type: "text", text: "old-prompt-result" }], isError: false, timestamp: 2 },
+		] }, { sessionId: "branch", apiKey: "test-key" }));
+		expect(resumed.content).not.toContainEqual({ type: "text", text: "old-prompt-result" });
+		// The changed branch and its real result are imported into a fresh conversation instead.
+		expect(history.native.materialized.at(-1)?.records.map((record) => record.kind)).toEqual(["user", "assistant", "result"]);
+		expect(history.native.materialized.at(-1)?.records[0]).toEqual({ kind: "user", texts: ["changed branch"], images: [] });
+	});
+
+	it("does not append a replacement assistant beside the reply it replaces", async () => {
+		const { runtime, entries, history } = setup();
+		const first = await turn(runtime, [user("initial")]);
+		expect(first.stopReason).toBe("stop");
+		const reply = await turn(runtime, [
+			user("initial"), { ...first, content: [{ type: "text", text: "replacement reply" }] }, user("next", 2),
+		]);
+		expect(reply.stopReason).toBe("stop");
+		const prompt = entries().filter((entry) => entry.method === "session/prompt").at(-1);
+		expect(prompt?.prompt).toEqual([{ type: "text", text: "next" }]);
+		expect(history.native.materialized).toHaveLength(1);
+		expect(history.native.materialized[0]?.prefix).toBeUndefined();
+		expect(history.native.materialized[0]?.records[1]).toMatchObject({ kind: "assistant", text: "replacement reply" });
+	});
+
+	it("does not reuse native history when the same user input is resubmitted before its old reply", async () => {
+		const { runtime, entries, history } = setup("history-probe");
+		const firstReply = await turn(runtime, [user("first")]);
+		expect(firstReply.stopReason).toBe("stop");
+		expect((await turn(runtime, [user("first"), firstReply, user("resubmit", 2)])).stopReason).toBe("stop");
+		expect((await turn(runtime, [user("first"), firstReply, user("resubmit", 3)])).stopReason).toBe("stop");
+		expect(entries().filter((entry) => entry.method === "test/model_request").at(-1)).not.toHaveProperty(
+			"history", expect.arrayContaining(["REPLY_TO_RESUBMIT"]),
+		);
+		// The verified two-message prefix is copied; the abandoned reply's records are left behind.
+		expect(history.native.materialized).toHaveLength(1);
+		expect(history.native.materialized[0]?.prefix?.boundary.steps).toBe(2);
+		expect(history.native.materialized[0]?.records).toEqual([]);
+	});
+});
 
 // Synthetic ACP processes only: no Google account or real agent actions.
 describe("permission policy and lifecycle", () => {
@@ -61,9 +117,8 @@ describe("permission policy and lifecycle", () => {
 		expect(entries().some((entry) => entry.method === "session/prompt")).toBe(false);
 	});
 
-	it("refuses an unsupported restored mode and removes that binding record", async () => {
-		const initial = setup(undefined, "default");
-		const store = new AcpSessionStore(path.join(initial.root, "sessions.json"));
+	it("refuses an unsupported restored mode without prompting or keeping the writer claim", async () => {
+		const store = testHistory();
 		const first = setup(undefined, "default", store);
 		const message = await turn(first.runtime, [user("hello")]);
 		expect(message.stopReason).toBe("stop"); await first.runtime.close();
@@ -71,7 +126,10 @@ describe("permission policy and lifecycle", () => {
 		const response = await turn(restored.runtime, [user("hello"), message, user("next", 2)]);
 		expect(response.errorMessage).toContain("restored session did not advertise");
 		expect(restored.entries().some((entry) => entry.method === "session/prompt")).toBe(false);
-		expect(store.get("safety")).toBeUndefined();
+		const generation = generationsFor(store, "safety")[0];
+		if (!generation) throw new Error("missing generation");
+		// The native conversation stays resumable once a supported mode is selected.
+		await vi.waitFor(() => expect(store.native.claims.has(generation.nativeSessionId)).toBe(false));
 	});
 
 	it.each(["no-auto-edit-mode", "set-mode-fails", "config-options-ignored-mode"])("closes sessions that cannot confirm a mode change: %s", async (scenario) => {
@@ -100,7 +158,7 @@ describe("permission policy and lifecycle", () => {
 
 	it("closes discovery still initializing and rejects late session creation", async () => {
 		const { runtime, connections, entries } = setup("initialize-timeout");
-		const discovery = runtime.discoverModels(undefined).catch((error: unknown) => error);
+		const discovery = runtime.account.discoverModels(undefined).catch((error) => error);
 		const close = runtime.close();
 		expect(runtime.close()).toBe(close);
 		await close;
@@ -239,7 +297,7 @@ describe("slash commands", () => {
 describe("session lifecycle", () => {
 	it("closes only the ending session and keeps its saved record", async () => {
 		const fixture = setup();
-		const store = new AcpSessionStore(path.join(fixture.root, "sessions.json"));
+		const store = testHistory();
 		const { runtime, connections } = setup(undefined, "yolo", store);
 		await turn(runtime, [user("a")], "A");
 		const first = await turn(runtime, [user("b")], "B");
@@ -248,7 +306,7 @@ describe("session lifecycle", () => {
 
 		await connections[0]!.process.exited;
 		expect(connections[1]!.process.alive).toBe(true);
-		expect(store.get("A")).toBeDefined();
+		expect(generationsFor(store, "A")[0]).toBeDefined();
 		const next = await turn(runtime, [user("b"), first, user("next", 2)], "B");
 		expect(next.stopReason).toBe("stop");
 		expect((await runtime.snapshot()).processes[0]?.pid).toBe(connections[1]!.process.pid);
@@ -272,7 +330,7 @@ describe("session lifecycle", () => {
 
 	it("keeps neither a binding nor a saved record for one-off requests", async () => {
 		const fixture = setup();
-		const store = new AcpSessionStore(path.join(fixture.root, "sessions.json"));
+		const store = testHistory();
 		const { runtime, connections } = setup(undefined, "yolo", store);
 		const ids = [randomUUID(), randomUUID(), randomUUID()];
 		for (const sessionId of ids) {
@@ -281,7 +339,7 @@ describe("session lifecycle", () => {
 		}
 
 		expect((await runtime.snapshot()).bindings).toBe(0);
-		for (const id of ids) expect(store.get(id)).toBeUndefined();
+		for (const id of ids) expect(generationsFor(store, id)[0]).toBeUndefined();
 		await Promise.all(connections.map((connection) => connection.process.exited));
 		expect(connections).toHaveLength(3);
 	});
@@ -305,7 +363,7 @@ describe("session lifecycle", () => {
 
 	it("evicts idle bindings after idleMs while preserving saved records for resume", async () => {
 		const fixture = setup();
-		const store = new AcpSessionStore(path.join(fixture.root, "sessions.json"));
+		const store = testHistory();
 		const { runtime, connections } = setup(undefined, "yolo", store, { idleMs: 60 });
 		const first = await turn(runtime, [user("a")], "idle-a");
 		expect(first.stopReason).toBe("stop");
@@ -313,7 +371,7 @@ describe("session lifecycle", () => {
 
 		await connections[0]!.process.exited;
 		await vi.waitFor(async () => expect((await runtime.snapshot()).bindings).toBe(0));
-		expect(store.get("idle-a")).toBeDefined();
+		expect(generationsFor(store, "idle-a")[0]).toBeDefined();
 
 		const resumed = await turn(runtime, [user("a"), first, user("next", 2)], "idle-a");
 		expect(resumed.stopReason).toBe("stop");
@@ -397,8 +455,7 @@ describe("session lifecycle", () => {
 
 describe("instruction updates during continuations", () => {
 	it.each([false, true])("rebuilds with changed instructions instead of pretending they reached ACP (restart=%s)", async (restart) => {
-		const fixture = setup();
-		const store = new AcpSessionStore(path.join(fixture.root, "sessions.json"));
+		const store = testHistory();
 		const firstRuntime = setup(undefined, "yolo", store);
 		const firstContext = normalizeContext({ systemPrompt: "ORIGINAL_RULE", tools, messages: [user("use bridge")] });
 		const first = await drain(firstRuntime.runtime.stream(model, firstContext, { sessionId: "rules", apiKey: "test-key" }));
@@ -409,7 +466,7 @@ describe("instruction updates during continuations", () => {
 			{ role: "system", content: "UPDATED_RULE", timestamp: 3 },
 		] });
 		const second = await drain(firstRuntime.runtime.stream(model, context, { sessionId: "rules", apiKey: "test-key" }));
-		expect(second.stopReason).toBe("stop"); expect(store.get("rules")).toBeUndefined();
+		expect(second.stopReason).toBe("stop");
 		const next = restart ? setup(undefined, "yolo", store) : firstRuntime;
 		if (restart) await firstRuntime.runtime.close();
 		const third = await drain(next.runtime.stream(model, normalizeContext({ messages: [...context.messages, second, user("next", 4)] }), { sessionId: "rules", apiKey: "test-key" }));
@@ -417,6 +474,9 @@ describe("instruction updates during continuations", () => {
 		const prompts = next.entries().filter((entry) => entry.method === "session/prompt");
 		expect(JSON.stringify(prompts.at(-1)?.prompt)).toContain("UPDATED_RULE");
 		if (!restart) expect(firstRuntime.connections).toHaveLength(2);
+		// Native history recorded under the old instructions is not copied; Pi's history is imported whole.
+		expect(store.native.materialized.at(-1)?.prefix).toBeUndefined();
+		expect(store.native.materialized.at(-1)?.records.map((record) => record.kind)).toEqual(["user", "assistant", "result", "assistant"]);
 	});
 
 	it("preserves instructions arriving during a permission continuation", async () => {
@@ -514,15 +574,16 @@ describe("abort cleanup", () => {
 
 	it("releases partially parked calls and rejects new calls after abort", async () => {
 		const { runtime } = setup();
-		const internals = runtime as unknown as { requestPiTool(binding: unknown, invocation: unknown): Promise<{ isError?: boolean }> };
 		const release = vi.fn();
 		const binding = { session: { sessionId: "unit" }, connection: { holdPromptWatchdog: () => release },
 			writer: { finished: false, toolCall: () => { throw new Error("writer failed"); } }, permission: undefined,
 			pendingTools: new Map(), abortRequested: false, toolBatchTimer: undefined };
-		expect(await internals.requestPiTool(binding, { id: "one", name: "echo", arguments: {} })).toMatchObject({ isError: true });
+		// SAFETY: a partial Binding holding every field requestPiTool reads.
+		expect(await requestPiTool(binding as never, { id: "one", name: "echo", arguments: {} })).toMatchObject({ isError: true });
 		expect(release).toHaveBeenCalledTimes(1); expect(binding.pendingTools.size).toBe(0);
 		binding.abortRequested = true;
-		expect(await internals.requestPiTool(binding, { id: "two", name: "echo", arguments: {} })).toMatchObject({ isError: true });
+		// SAFETY: a partial Binding holding every field requestPiTool reads.
+		expect(await requestPiTool(binding as never, { id: "two", name: "echo", arguments: {} })).toMatchObject({ isError: true });
 		expect(release).toHaveBeenCalledTimes(1);
 	});
 
@@ -530,18 +591,20 @@ describe("abort cleanup", () => {
 		vi.useFakeTimers();
 		try {
 			const { runtime } = setup();
-			const internals = runtime as unknown as { requestPermission(binding: unknown, request: unknown): Promise<unknown> };
 			const binding = { session: { sessionId: "unit" }, abortRequested: false, permission: undefined,
 				writer: { finished: true, toolCall: vi.fn(() => { throw new Error("cannot expose"); }), done: vi.fn() } };
 			const request = { sessionId: "unit", options: [], toolCall: { toolCallId: "native" } };
 			const cancelled = { outcome: { outcome: "cancelled" } };
-			expect(await internals.requestPermission(binding, request)).toEqual(cancelled);
+			// SAFETY: a partial Binding holding every field requestPermission reads.
+			expect(await requestPermission(binding as never, request)).toEqual(cancelled);
 			expect(binding.writer.toolCall).not.toHaveBeenCalled();
 			binding.writer.finished = false;
-			expect(await internals.requestPermission(binding, request)).toEqual(cancelled);
+			// SAFETY: a partial Binding holding every field requestPermission reads.
+			expect(await requestPermission(binding as never, request)).toEqual(cancelled);
 			expect(binding.permission).toBeUndefined(); expect(vi.getTimerCount()).toBe(0);
 			binding.abortRequested = true;
-			expect(await internals.requestPermission(binding, request)).toEqual(cancelled);
+			// SAFETY: a partial Binding holding every field requestPermission reads.
+			expect(await requestPermission(binding as never, request)).toEqual(cancelled);
 			expect(binding.writer.toolCall).toHaveBeenCalledTimes(1);
 		} finally { vi.useRealTimers(); }
 	});
@@ -552,12 +615,12 @@ describe("abort cleanup", () => {
 		let pending: Promise<void> | undefined;
 		try {
 			const { runtime } = setup();
-			const internals = runtime as unknown as { awaitContinuation(binding: unknown, signal?: AbortSignal): Promise<void> };
 			const binding = { session: { sessionId: "unit" }, abortRequested: false, pendingTools: new Map(),
 				turnCompletion: new Promise<void>((resolve) => { complete = resolve; }),
 				connection: { cancel: vi.fn(async () => undefined), close: vi.fn(async () => undefined) } };
 			const controller = new AbortController();
-			pending = internals.awaitContinuation(binding, controller.signal);
+			// SAFETY: a partial Binding holding every field awaitContinuation reads.
+			pending = awaitContinuation(binding as never, controller.signal);
 			controller.abort(); expect(binding.connection.cancel).toHaveBeenCalledTimes(1);
 			binding.turnCompletion = new Promise<void>(() => undefined);
 			vi.advanceTimersByTime(1500);
@@ -567,20 +630,21 @@ describe("abort cleanup", () => {
 
 	it("rejects an idle continuation without aborting idle or newer turns", async () => {
 		const { runtime } = setup();
-		const internals = runtime as unknown as { awaitContinuation(binding: unknown, signal?: AbortSignal): Promise<void> };
 		let complete!: () => void;
 		const binding = { turnCompletion: undefined as Promise<void> | undefined, abortRequested: false, session: { sessionId: "unit" }, connection: { cancel: vi.fn(async () => undefined), close: vi.fn(async () => undefined) } };
-		await expect(internals.awaitContinuation(binding, AbortSignal.abort())).rejects.toMatchObject({ code: "protocol" });
+		// SAFETY: a partial Binding holding every field awaitContinuation reads.
+		await expect(awaitContinuation(binding as never, AbortSignal.abort())).rejects.toMatchObject({ code: "protocol" });
 		expect(binding.abortRequested).toBe(false); expect(binding.connection.cancel).not.toHaveBeenCalled();
 		binding.turnCompletion = new Promise<void>((resolve) => { complete = resolve; });
 		const controller = new AbortController();
-		const pending = internals.awaitContinuation(binding, controller.signal);
+		// SAFETY: a partial Binding holding every field awaitContinuation reads.
+		const pending = awaitContinuation(binding as never, controller.signal);
 		binding.turnCompletion = new Promise<void>(() => undefined); controller.abort(); complete(); await pending;
 		expect(binding.connection.cancel).not.toHaveBeenCalled(); expect(binding.connection.close).not.toHaveBeenCalled();
 	});
 
-	it("clears parked Pi tools when the ACP turn ends early and completes the next toolResult turn without hanging", async () => {
-		const { runtime, entries } = setup("early-tool-turn-end");
+	it("clears parked Pi tools when the ACP turn ends early and imports the late result without hanging", async () => {
+		const { runtime, entries, history } = setup("early-tool-turn-end");
 		const first = await drain(runtime.stream(model, { tools, messages: [user("bridge")] }, { sessionId: "early-end", apiKey: "test-key" }));
 		expect(first.stopReason).toBe("toolUse");
 		const call = first.content.find((block) => block.type === "toolCall");
@@ -604,7 +668,8 @@ describe("abort cleanup", () => {
 		expect(second.stopReason).toBe("stop");
 		const prompts = entries().filter((entry) => entry.method === "session/prompt");
 		expect(prompts).toHaveLength(2);
-		expect(JSON.stringify(prompts[1]?.prompt)).toContain("late tool result");
+		expect(prompts[1]?.prompt).toEqual([{ type: "text", text: "Continue from the selected Pi history." }]);
+		expect(history.native.materialized.at(-1)?.records.at(-1)).toMatchObject({ kind: "result", text: "late tool result", failed: false });
 	});
 
 	it("fails the Pi stream instead of hanging if runQueued resolves without finishing the writer", async () => {
@@ -624,7 +689,7 @@ describe("quota exhaustion", () => {
 
 	function quotaSetup() {
 		const fixture = setup();
-		const store = new AcpSessionStore(path.join(fixture.root, "sessions.json"));
+		const store = testHistory();
 		return { store, ...setup("quota-exhausted", "yolo", store) };
 	}
 
@@ -641,7 +706,7 @@ describe("quota exhaustion", () => {
 		const snapshot = await runtime.snapshot();
 		expect(snapshot.bindings).toBe(1);
 		expect(snapshot.processes[0]?.alive).toBe(true);
-		expect(store.get("quota")?.messageCount ?? 0).toBe(0);
+		expect(generationsFor(store, "quota").flatMap((record) => store.catalog.receipts(record.nativeSessionId))).toEqual([]);
 	});
 
 	it("converts the absolute reset date to ISO", async () => {
@@ -668,13 +733,13 @@ describe("quota exhaustion", () => {
 
 	it("fails a turn stuck on 429 RESOURCE_EXHAUSTED retries without Pi retrying it", async () => {
 		const fixture = setup();
-		const store = new AcpSessionStore(path.join(fixture.root, "sessions.json"));
+		const store = testHistory();
 		const { runtime } = setup("resource-exhausted", "yolo", store);
 		const message = await turn(runtime, [user("Reply with exactly: PONG")], "exhausted");
 		expect(message.stopReason).toBe("error");
 		expect(message.errorMessage).toMatch(/^Antigravity quota exceeded:/u);
 		expect(isRetryableAssistantError(message)).toBe(false);
-		expect(store.get("exhausted")?.messageCount ?? 0).toBe(0);
+		expect(generationsFor(store, "exhausted").flatMap((record) => store.catalog.receipts(record.nativeSessionId))).toEqual([]);
 	});
 
 	it("leaves a normal reply that quotes the wording untouched", async () => {
@@ -686,34 +751,37 @@ describe("quota exhaustion", () => {
 });
 
 describe("context handoff transport", () => {
-	it("sends active text/images and bounded labelled results through the ACP child", async () => {
-		const { runtime, entries } = setup();
+	it("imports another provider's tool loop structurally and sends the current instructions with the continuation", async () => {
+		const { runtime, entries, history } = setup();
 		const image = { type: "image" as const, data: "aGVsbG8=", mimeType: "image/png" };
+		const longResult = "x".repeat(40_000) + "RESULT_TAIL";
 		const context = normalizeContext({ messages: [
 			{ role: "system", content: "BASE_RULE", sections: { rule: "OLD_RULE" }, timestamp: 0 },
 			{ role: "user", content: [{ type: "text", text: "ACTIVE_REQUEST" }, image], timestamp: 1 },
 			{ role: "assistant", content: [{ type: "toolCall", id: "external-call", name: "read", arguments: { path: "a.ts" } }],
 				api: model.api, provider: "other-provider", model: "external", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
 					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "toolUse", timestamp: 2 },
-			{ role: "toolResult", toolCallId: "external-call", toolName: "read", content: [{ type: "text", text: "x".repeat(40_000) + "RESULT_TAIL" }], isError: false, timestamp: 3 },
+			{ role: "toolResult", toolCallId: "external-call", toolName: "read", content: [{ type: "text", text: longResult }], isError: false, timestamp: 3 },
 			{ role: "system", content: "NEW_RULE", sections: { rule: "UPDATED_RULE" }, timestamp: 4 },
 		] });
 		const response = await drain(runtime.stream({ ...model, input: ["text", "image"] }, context, { sessionId: "handoff", apiKey: "test-key" }));
 		expect(response.stopReason).toBe("stop");
+		const call = { id: "external-call", mcpName: "pi_read", argumentsJson: JSON.stringify({ path: "a.ts" }) };
+		expect(history.native.materialized).toHaveLength(1);
+		expect(history.native.materialized[0]?.records).toEqual([
+			{ kind: "user", texts: ["ACTIVE_REQUEST"], images: [{ mimeType: image.mimeType, data: image.data }] },
+			{ kind: "assistant", text: "", calls: [call], failed: false },
+			{ kind: "result", call, text: longResult, images: [], failed: false },
+		]);
 		const prompts = entries().filter((entry) => entry.method === "session/prompt");
 		expect(prompts).toHaveLength(1);
 		const prompt = prompts[0]!.prompt as Array<{ type: string; resource?: { text?: string }; text?: string }>;
-		expect(prompt).toContainEqual({ type: "text", text: "ACTIVE_REQUEST" });
-		expect(prompt).toContainEqual(image);
-		const reconstruction = prompt[0]!.resource!.text!;
-		expect(reconstruction).toContain("BASE_RULE");
-		expect(reconstruction).toContain("NEW_RULE");
-		expect(reconstruction).toContain("UPDATED_RULE");
-		expect(reconstruction).not.toContain("OLD_RULE");
-		expect(reconstruction).toContain("[tool call read id=external-call]");
-		expect(reconstruction).toContain("## Tool result (read id=external-call)");
-		expect(reconstruction).toContain("RESULT_TAIL");
-		expect(reconstruction.slice(reconstruction.indexOf("# Prior conversation")).length).toBeLessThanOrEqual(32_000);
+		const instructions = prompt[0]!.resource!.text!;
+		expect(instructions).toContain("BASE_RULE");
+		expect(instructions).toContain("NEW_RULE");
+		expect(instructions).toContain("UPDATED_RULE");
+		expect(instructions).not.toContain("OLD_RULE");
+		expect(prompt.at(-1)?.text).toContain("Continue from the selected Pi history.");
 	});
 });
 
@@ -726,7 +794,7 @@ describe("tool projection diagnostics", () => {
 	});
 
 	it("revalidates changed tools before a continuation early return", async () => {
-		const { runtime, connections, entries } = setup();
+		const { runtime, connections, entries, history } = setup();
 		const first = await drain(runtime.stream(model, { tools, messages: [user("use bridge")] }, { sessionId: "changed-tools", apiKey: "test-key" }));
 		const call = first.content.find((block) => block.type === "toolCall");
 		if (call?.type !== "toolCall") throw new Error("missing tool");
@@ -737,8 +805,9 @@ describe("tool projection diagnostics", () => {
 		expect((await runtime.snapshot()).processes[0]?.omittedTools[0]?.name).toBe("unprojectable");
 		const prompts = entries().filter((entry) => entry.method === "session/prompt");
 		expect(prompts).toHaveLength(2);
-		expect(prompts[1]?.prompt).toContainEqual({ type: "text", text: "use bridge" });
-		expect(JSON.stringify(prompts[1]?.prompt)).toContain(`tool call echo id=${call.id}`);
+		// The parked prompt cannot use the new tool set, so it is retired and the result is imported.
+		expect(prompts[1]?.prompt).toEqual([{ type: "text", text: "Continue from the selected Pi history." }]);
+		expect(history.native.materialized.at(-1)?.records.map((record) => record.kind)).toEqual(["user", "assistant", "result"]);
 	});
 
 	it("keeps tools beyond 64, excludes the permission broker and fingerprints descriptions/omissions", () => {
@@ -762,7 +831,7 @@ describe("live quota", () => {
 
 	it("reads quota with a raw /usage prompt on its own short-lived connection", async () => {
 		const { runtime, connections, entries } = setup();
-		const quota = await runtime.quota(undefined);
+		const quota = await runtime.account.quota(undefined);
 		expect(quota.groups.map((group) => group.displayName)).toEqual(["Gemini Models", "Claude and GPT models", "Gemini 4 Argon"]);
 		expect(entries().filter((entry) => entry.method === "session/prompt").map((entry) => entry.prompt))
 			.toEqual([[{ type: "text", text: "/usage" }]]);
@@ -773,13 +842,13 @@ describe("live quota", () => {
 	it("caches a snapshot for 60 seconds and shares one request between concurrent callers", async () => {
 		vi.useFakeTimers({ toFake: ["Date"] });
 		const { runtime, connections } = setup();
-		const [first, second] = await Promise.all([runtime.quota(undefined), runtime.quota(undefined)]);
+		const [first, second] = await Promise.all([runtime.account.quota(undefined), runtime.account.quota(undefined)]);
 		expect(second).toBe(first);
-		expect(await runtime.quota(undefined)).toBe(first);
+		expect(await runtime.account.quota(undefined)).toBe(first);
 		expect(connections).toHaveLength(1);
 
 		vi.advanceTimersByTime(61_000);
-		await runtime.quota(undefined);
+		await runtime.account.quota(undefined);
 		expect(connections).toHaveLength(2);
 	});
 
@@ -787,9 +856,9 @@ describe("live quota", () => {
 		const { root, runtime, connections } = setup();
 		vi.stubEnv("GEMINI_HOME", path.join(root, "gemini"));
 		try {
-			await runtime.quota(undefined);
+			await runtime.account.quota(undefined);
 			await runtime.logout();
-			await runtime.quota(undefined);
+			await runtime.account.quota(undefined);
 			expect(connections).toHaveLength(2);
 		} finally {
 			vi.unstubAllEnvs();
@@ -802,12 +871,15 @@ describe("live quota", () => {
 		try {
 			let resolveQuota!: (snapshot: AntigravityQuotaSnapshot) => void;
 			const pendingSnapshot = new Promise<AntigravityQuotaSnapshot>((resolve) => { resolveQuota = resolve; });
-			vi.spyOn(runtime as unknown as { fetchQuota: () => Promise<AntigravityQuotaSnapshot> }, "fetchQuota").mockReturnValue(pendingSnapshot);
-			const quotaPromise = runtime.quota(undefined);
+			const now = Date.now();
+			const readQuota = vi.spyOn(runtime.account, "readQuota").mockReturnValueOnce(pendingSnapshot).mockResolvedValue({ at: now + 1, groups: [] });
+			const quotaPromise = runtime.account.quota(undefined);
 			await runtime.logout();
-			resolveQuota({ at: Date.now(), groups: [] });
+			resolveQuota({ at: now, groups: [] });
 			await quotaPromise;
-			expect((runtime as unknown as { quotaCache: unknown }).quotaCache).toBeUndefined();
+			// A fresh snapshot from before logout would be served from the cache instead of read again.
+			expect((await runtime.account.quota(undefined)).at).toBe(now + 1);
+			expect(readQuota).toHaveBeenCalledTimes(2);
 		} finally {
 			vi.unstubAllEnvs();
 		}
@@ -815,16 +887,16 @@ describe("live quota", () => {
 
 	it("does not cache a failed quota read", async () => {
 		const { runtime, connections } = setup("usage-unavailable");
-		await expect(runtime.quota(undefined)).rejects.toThrow("Unable to retrieve quota status (backend unavailable)");
-		await expect(runtime.quota(undefined)).rejects.toThrow("no quota groups");
+		await expect(runtime.account.quota(undefined)).rejects.toThrow("Unable to retrieve quota status (backend unavailable)");
+		await expect(runtime.account.quota(undefined)).rejects.toThrow("no quota groups");
 		expect(connections).toHaveLength(2);
 	});
 
 	it("rejects an aborted caller without cancelling the shared request", async () => {
 		const { runtime, connections } = setup();
 		const controller = new AbortController();
-		const aborted = runtime.quota(undefined, controller.signal);
-		const shared = runtime.quota(undefined);
+		const aborted = runtime.account.quota(undefined, controller.signal);
+		const shared = runtime.account.quota(undefined);
 		controller.abort();
 		await expect(aborted).rejects.toThrow("aborted");
 		expect((await shared).groups).toHaveLength(3);
@@ -833,25 +905,25 @@ describe("live quota", () => {
 
 	it("rejects a cached quota read after close", async () => {
 		const { runtime } = setup();
-		vi.spyOn(runtime as unknown as { fetchQuota: () => Promise<AntigravityQuotaSnapshot> }, "fetchQuota")
+		vi.spyOn(runtime.account, "readQuota")
 			.mockResolvedValue({ at: Date.now(), groups: [] });
-		await runtime.quota(undefined);
+		await runtime.account.quota(undefined);
 		await runtime.close();
-		await expect(runtime.quota(undefined)).rejects.toThrow("closed");
+		await expect(runtime.account.quota(undefined)).rejects.toThrow("closed");
 	});
 
 	it("rejects a quota read that would join an in-flight request after close", async () => {
 		const { runtime } = setup();
 		let resolveQuota!: (snapshot: AntigravityQuotaSnapshot) => void;
 		const pending = new Promise<AntigravityQuotaSnapshot>((resolve) => { resolveQuota = resolve; });
-		const fetchQuota = vi.spyOn(runtime as unknown as { fetchQuota: () => Promise<AntigravityQuotaSnapshot> }, "fetchQuota")
+		const readQuota = vi.spyOn(runtime.account, "readQuota")
 			.mockReturnValue(pending);
-		const first = runtime.quota(undefined);
+		const first = runtime.account.quota(undefined);
 		await runtime.close();
-		await expect(runtime.quota(undefined)).rejects.toThrow("closed");
+		await expect(runtime.account.quota(undefined)).rejects.toThrow("closed");
 		resolveQuota({ at: Date.now(), groups: [] });
 		await first.catch(() => undefined);
-		expect(fetchQuota).toHaveBeenCalledTimes(1);
+		expect(readQuota).toHaveBeenCalledTimes(1);
 	});
 
 	it("starts a fresh quota read after logout while the old one is still in flight", async () => {
@@ -862,22 +934,24 @@ describe("live quota", () => {
 			let resolveNew!: (snapshot: AntigravityQuotaSnapshot) => void;
 			const oldPromise = new Promise<AntigravityQuotaSnapshot>((resolve) => { resolveOld = resolve; });
 			const newPromise = new Promise<AntigravityQuotaSnapshot>((resolve) => { resolveNew = resolve; });
-			const fetchQuota = vi.spyOn(runtime as unknown as { fetchQuota: () => Promise<AntigravityQuotaSnapshot> }, "fetchQuota")
+			const readQuota = vi.spyOn(runtime.account, "readQuota")
 				.mockReturnValueOnce(oldPromise)
 				.mockReturnValueOnce(newPromise);
 
-			const old = runtime.quota(undefined);
+			const now = Date.now();
+			const old = runtime.account.quota(undefined);
 			await runtime.logout();
-			const fresh = runtime.quota(undefined);
-			resolveOld({ at: 1, groups: [] });
+			const fresh = runtime.account.quota(undefined);
+			resolveOld({ at: now, groups: [] });
 			await old;
-			const third = runtime.quota(undefined);
-			resolveNew({ at: 2, groups: [{ displayName: "fresh", buckets: [] }] });
+			const third = runtime.account.quota(undefined);
+			resolveNew({ at: now + 1, groups: [{ displayName: "fresh", buckets: [] }] });
 
-			expect((await fresh).at).toBe(2);
-			expect((await third).at).toBe(2);
-			expect(fetchQuota).toHaveBeenCalledTimes(2);
-			expect((runtime as unknown as { quotaCache?: AntigravityQuotaSnapshot }).quotaCache?.at).toBe(2);
+			expect((await fresh).at).toBe(now + 1);
+			expect((await third).at).toBe(now + 1);
+			// The fresh read, not the one started before logout, fills the cache.
+			expect((await runtime.account.quota(undefined)).at).toBe(now + 1);
+			expect(readQuota).toHaveBeenCalledTimes(2);
 		} finally {
 			vi.unstubAllEnvs();
 		}
@@ -905,7 +979,7 @@ describe("throwaway conversations", () => {
 	it("removes the conversation a quota read creates and nothing else", async () => {
 		const { root, runtime, connections } = setup();
 		const store = conversationsIn(root);
-		expect((await runtime.quota(undefined)).groups).toHaveLength(3);
+		expect((await runtime.account.quota(undefined)).groups).toHaveLength(3);
 		await connections[0]!.process.exited;
 		expect(store.files()).toEqual(userFiles);
 		expect(store.token()).toBe(true);
@@ -917,7 +991,7 @@ describe("throwaway conversations", () => {
 		expect((await turn(runtime, [user("hello")])).stopReason).toBe("stop");
 		const afterTurn = store.files();
 		expect(afterTurn).toHaveLength(8);
-		await runtime.quota(undefined);
+		await runtime.account.quota(undefined);
 		await connections.at(-1)!.process.exited;
 		expect(store.files()).toEqual(afterTurn);
 	});
@@ -925,7 +999,7 @@ describe("throwaway conversations", () => {
 	it("deletes nothing for a session id that is not a UUID", async () => {
 		const { root, runtime, connections } = setup();
 		const store = conversationsIn(root, "plain");
-		await runtime.quota(undefined);
+		await runtime.account.quota(undefined);
 		await connections[0]!.process.exited;
 		expect(store.files()).toEqual([...userFiles, "fake-session.db", "fake-session.db-shm", "fake-session.db-wal", "fake-session.meta"].sort());
 	});
@@ -1001,7 +1075,7 @@ describe("closed connection eviction and retry recovery", () => {
 		roots.push(root);
 		const log = path.join(root, "calls.jsonl");
 		fs.writeFileSync(log, "");
-		const store = new AcpSessionStore(path.join(root, "sessions.json"));
+		const store = testHistory();
 		const connections: AntigravityAcpConnection[] = [];
 		const realCloses: Array<() => Promise<void>> = [];
 		const runtime = new AntigravityRuntime((options) => {
@@ -1027,7 +1101,7 @@ describe("closed connection eviction and retry recovery", () => {
 		try {
 			const first = await turn(runtime, [user("hello")], "retry-recovery");
 			expect(first.stopReason).toBe("stop");
-			expect(store.get("retry-recovery")).toBeDefined();
+			expect(generationsFor(store, "retry-recovery")[0]).toBeDefined();
 
 			let attempt = 0;
 			const scheduled: string[] = [];
@@ -1061,7 +1135,7 @@ describe("closed connection eviction and retry recovery", () => {
 	it("evicts a closed binding before the child finishes exiting when the next turn arrives", async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "acp-closed-between-turns-"));
 		roots.push(root);
-		const store = new AcpSessionStore(path.join(root, "sessions.json"));
+		const store = testHistory();
 		const connections: AntigravityAcpConnection[] = [];
 		const realCloses: Array<() => Promise<void>> = [];
 		const runtime = new AntigravityRuntime((options) => {
@@ -1091,7 +1165,7 @@ describe("closed connection eviction and retry recovery", () => {
 			expect(second.stopReason).toBe("stop");
 			expect(connections).toHaveLength(2);
 			expect((await runtime.snapshot()).processes[0]?.restored).toBe(true);
-			expect(store.get("between-turns")).toBeDefined();
+			expect(generationsFor(store, "between-turns")[0]).toBeDefined();
 		} finally {
 			await Promise.allSettled(realCloses.map((close) => close()));
 		}
@@ -1100,7 +1174,7 @@ describe("closed connection eviction and retry recovery", () => {
 	it("completes binding eviction before failing the stream when process teardown is slow", async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "acp-slow-teardown-"));
 		roots.push(root);
-		const store = new AcpSessionStore(path.join(root, "sessions.json"));
+		const store = testHistory();
 		const connections: AntigravityAcpConnection[] = [];
 		const runtime = new AntigravityRuntime((options) => {
 			const connection = new AntigravityAcpConnection({
@@ -1126,12 +1200,12 @@ describe("closed connection eviction and retry recovery", () => {
 		expect(connections[0]?.process.alive).toBe(false);
 	});
 
-	it("commits consumed tool continuation context before awaiting prompt completion so retry does not resend external-delta or user prompt", async () => {
+	it("rebuilds the selected history once after a continuation times out, without replaying the tool", async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "acp-tool-continuation-retry-"));
 		roots.push(root);
 		const log = path.join(root, "calls.jsonl");
 		fs.writeFileSync(log, "");
-		const store = new AcpSessionStore(path.join(root, "sessions.json"));
+		const store = testHistory();
 		const runtime = new AntigravityRuntime((options) => new AntigravityAcpConnection({
 			...options,
 			command: process.execPath,
@@ -1141,48 +1215,37 @@ describe("closed connection eviction and retry recovery", () => {
 		}), "yolo", store);
 		runtimes.push(runtime);
 
-		const initialContext = normalizeContext({
-			tools,
-			messages: [user("use bridge delayed")],
-		});
+		const initialContext = normalizeContext({ tools, messages: [user("use bridge delayed")] });
 		const first = await drain(runtime.stream(model, initialContext, { sessionId: "cont-retry", apiKey: "test-key" }));
 		expect(first.stopReason).toBe("toolUse");
 		const call = first.content.find((block) => block.type === "toolCall");
 		if (call?.type !== "toolCall") throw new Error("missing tool call");
+		const result = {
+			role: "toolResult" as const, toolCallId: call.id, toolName: call.name,
+			content: [{ type: "text" as const, text: "bridge-output-payload" }], isError: false, timestamp: 2,
+		};
+		const contContext = normalizeContext({ tools, messages: [...initialContext.messages, first, result] });
 
-		const contContext = normalizeContext({
-			messages: [
-				...initialContext.messages,
-				first,
-				{
-					role: "toolResult",
-					toolCallId: call.id,
-					toolName: call.name,
-					content: [{ type: "text", text: "bridge-output-payload" }],
-					isError: false,
-					timestamp: 2,
-				},
-			],
-		});
-
-		// Continuation delivers the tool result to ACP, then stalls during "bridge delayed" (500ms > 80ms watchdog).
+		// The continuation delivers the result, then stalls during "bridge delayed" (500ms > 80ms watchdog).
 		const stalled = await drain(runtime.stream(model, contContext, { sessionId: "cont-retry", apiKey: "test-key" }));
 		expect(stalled.stopReason).toBe("error");
 		expect(stalled.errorMessage).toContain("timed out");
-		expect(store.get("cont-retry")?.messageCount).toBe(contContext.messages.length);
+		expect(store.native.materialized).toEqual([]);
 
-		// Retry on the restored session must send only WARM_CONTINUATION without external-delta or duplicate user prompt.
+		// The native history may hold a partial reply, so the retry imports Pi's selected history into a fresh conversation.
 		const retried = await drain(runtime.stream(model, contContext, { sessionId: "cont-retry", apiKey: "test-key" }));
 		expect(retried.stopReason).toBe("stop");
+		expect(store.native.materialized).toHaveLength(1);
+		expect(store.native.materialized[0]?.prefix).toBeUndefined();
+		expect(store.native.materialized[0]?.records).toEqual([
+			{ kind: "user", texts: ["use bridge delayed"], images: [] },
+			{ kind: "assistant", text: "", calls: [{ id: call.id, mcpName: "pi_echo", argumentsJson: JSON.stringify(call.arguments) }], failed: false },
+			{ kind: "result", call: { id: call.id, mcpName: "pi_echo", argumentsJson: JSON.stringify(call.arguments) }, text: "bridge-output-payload", images: [], failed: false },
+		]);
 		const prompts = fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean)
 			.map((line) => JSON.parse(line) as { method: string; prompt?: Array<{ type: string; text?: string }> })
 			.filter((entry) => entry.method === "session/prompt");
 		expect(prompts).toHaveLength(2);
-		expect(prompts[1]?.prompt).toEqual([
-			{
-				type: "text",
-				text: "Continue the current Pi user request already given in this session. Incorporate the latest tool results without repeating completed tool actions.",
-			},
-		]);
+		expect(prompts[1]?.prompt?.at(-1)).toEqual({ type: "text", text: "Continue from the selected Pi history." });
 	});
 });

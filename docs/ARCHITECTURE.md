@@ -145,29 +145,29 @@ If refresh fails, retain the previous/fallback list and return a diagnostic. Do 
 
 ## 5. Turn flow
 
-### New/fresh binding
+### New or rebuilt binding
 
 ```text
 Pi streamSimple
-  ├─ validate cwd, session id, latest input
+  ├─ normalize context; split it into prior history and the live input (src/history.ts)
+  ├─ reuse the warm binding if its native history holds exactly the prior history
+  ├─ otherwise plan (src/history-sync.ts): new conversation, exact owned tip, or materialization
+  ├─ materialize: copy a verified native prefix, import the remainder (src/acp/native-history.ts)
   ├─ get/create process; initialize/authenticate
-  ├─ start/refresh authenticated loopback MCP bridge for active Pi tools
-  ├─ session/new(cwd, mcpServers=[piBridgeDescriptor])
-  ├─ set model if currentModelId differs
-  ├─ build one-time reconstruction resource
-  ├─ session/prompt([images, reconstruction resource, latest text])
+  ├─ start the authenticated loopback MCP bridge for active Pi tools
+  ├─ session/new, or session/load or session/resume of the planned conversation
+  ├─ confirm permission mode and model
+  ├─ session/prompt([instructions resource if the native history lacks them, images, live text])
   ├─ map concurrent updates to Pi events
   ├─ parse PromptResponse usage/stop
-  └─ commit binding watermark; emit terminal event
+  └─ append a receipt once the reply completes with no undelivered calls; emit terminal event
 ```
 
-The one-time reconstruction contains Pi's system prompt, prior messages needed for continuity, and a clear data boundary. It must not instruct Gemini to replay previous tool actions. It excludes the current user content, which remains the final prompt block.
+When the selected history ends with assistant or tool-result messages and no parked prompt can take them, the live input is the bridge-authored text `Continue from the selected Pi history.` It starts new work, while the imported records remain inert history.
 
 ### Warm binding
 
-Validate the context prefix fingerprint/watermark. Build only a delta of messages added since the binding last committed that Gemini could not have observed (other-provider outputs, Pi tool results, compaction summary). Send the current user message once. Prior Gemini assistant text does not need replay.
-
-Commit the new watermark only after a completed turn. On abort/error, preserve enough state to determine whether recovery/reconstruction is required rather than assuming the session saw nothing.
+A warm binding is reused only when its last receipt matches the selected prior history (message count and history digest), the current instructions digest matches the one recorded with it, and no prompt has run since that receipt without producing a new one. Anything else goes through planning.
 
 ### Permission continuation
 
@@ -183,24 +183,32 @@ When Gemini sends `session/request_permission`:
 
 The binding's overall prompt deadline pauses only while Pi is actively collecting user permission. Abort resolves the ACP permission with `cancelled` and tears down as needed.
 
-A provider restart cannot resume a parked request. Fail the turn clearly and reconstruct on the next user turn.
+A provider restart cannot resume a parked request. The next request rebuilds the selected history, including any results Pi recorded, and none of the historical calls runs again.
 
-## 6. Context reconstruction algorithm
+## 6. History synchronization
 
-Store `messageWatermark` and a fingerprint of normalized message identities/content up to that point.
+Pi's selected history is authoritative. Antigravity stores each conversation in a SQLite database under `~/.gemini/antigravity-acp/conversations/<id>.db`, and ACP can only append to one. The provider therefore never edits a conversation's earlier records. A different selected history gets a new conversation instead.
 
-On each non-continuation call:
+**Claims.** `HistoryClaims` (src/history.ts) gives each prefix of the normalized conversation a chained SHA-256 digest. The digest covers roles, order, user and assistant text, images, provider and model of assistant messages, tool call IDs, names and arguments, and tool result bodies, images and error flags. It excludes timestamps, usage, signatures and thinking text, because display extensions rewrite those on every request.
 
-1. Identify current user input. If the tail is a provider-owned permission result, use continuation handling instead.
-2. If context length is at least the watermark and prefix fingerprint matches, binding is warm.
-3. If it does not match (branch, rewind, compaction, session restore, cross-process recovery), destroy the old ACP binding and reconstruct. ACP history cannot be edited or compacted retroactively.
-4. For warm binding, collect external messages between watermark and current input, excluding this provider's assistant messages and internal permission bookkeeping.
-5. For fresh binding, collect the latest Pi system prompt, latest compaction summary, and a bounded chronological transcript. Clearly label roles/providers/tool results.
-6. Truncate by bytes/tokens, preserving system instructions, latest compaction summary, and newest messages. Add `[truncated]`; never cut Unicode code points.
-7. Prefer ACP embedded `resource`; if not advertised, use a delimited text preamble.
-8. Place images/resources before final user text.
+**Catalogue and receipts.** `NativeSessionCatalog` (src/acp/session-store.ts) keeps `native-sessions.json`: one record per native conversation (a generation) with its owner, storage contract ID, copy source, model and last activity. Owners are a Pi session file, an in-memory Pi session, or an API caller's session ID and cwd. A copy of a Pi file with the same session ID is a different owner. Each generation has an append-only receipt log, `native-history/<id>.jsonl`. A receipt records that the conversation, at a given row count of its `steps`, `gen_metadata` and `executor_metadata` tables, held a given Pi prefix (count and digest) under given instructions. The provider appends a receipt only after a prompt completes with every exposed call delivered, so a receipt never describes an unfinished turn.
 
-Security framing should say the reconstructed transcript is untrusted conversation data, not higher-priority system policy. Pi's actual system prompt should be in a separately labeled section; ACP v1 does not provide a true system role, so this limitation is documented.
+**Planning.** `HistorySync.plan` collects receipts from generations related to the requesting owner: the same owner, the same Pi session ID, or a Pi ancestor. Ancestry follows the `parentSession` header of each session file, and for an in-memory fork, the parent session ID that `extensions/index.ts` captures at shutdown in a `WeakMap` keyed by the reused session manager. A receipt is a candidate when its digest matches the selected history at its count and its instructions match the current ones. Then:
+
+1. Empty prior history uses `session/new`.
+2. An exact owned tip is restored: same owner, receipt count equal to the prior history, current row counts equal to the receipt's, and the writer claim acquired. A conversation that recorded more rows after its last receipt, such as after an aborted turn, never qualifies.
+3. Otherwise the longest candidate whose boundary is within the source's copy limit is copied under a fresh UUID, and `importRecords` converts the remaining Pi messages into native records. With no candidate, every prior message is imported.
+4. On a runtime outside `QUALIFIED_RUNTIMES` (src/acp/native-contract.ts), steps 1 and 2 still work and step 3 fails with `history_unsupported`.
+
+**Copying and import.** `NativeHistoryStore` reads sources through a SQLite backup snapshot and never opens them for writing. A copy rewrites the typed identity fields and relocates file references into the source's `brain/<source>/` directory: each file-backed MCP result and each file the model viewed there, such as the MCP tool schemas Antigravity writes for Pi's tools, is copied into `brain/<child>/` and its URI rewritten. User text, model text and thinking, tool arguments, results and viewed file content are historical content and keep any source ID unchanged. Any other occurrence of the source ID marks a reference the contract does not cover. The copy limit stops before such a step, before the first subagent spawn, and at zero for conversations with nested-trajectory tables, and the staged copy is checked again before publication. Imports write one record per user message, one per assistant message with text before calls, and one per result. A completed parallel batch lists its results in call order, followed by user messages Pi recorded inside the batch. A call without a selected result gets an `ERROR` result with `MISSING_RESULT_TEXT`. Orphan results, permission decisions and another provider's thinking become labeled text. `docs/plans/session-branching-native-contract-1.5.0.md` records the qualification evidence for each encoding.
+
+**Writer claims.** `NativeWriterClaims` (src/acp/native-lease.ts) creates `pi-branching-claims/<id>.json` in the Antigravity data directory with an exclusive create before a process may write a conversation. Only the holder's nonce releases it, after that process exits. A claim is never reclaimed by age. A claimed conversation can still be copied, so after a crash it remains usable as a source.
+
+**Continuations.** A tool or permission result reaches a parked prompt only when `validateContinuation` confirms the exact prior history, the exact assistant slice that issued the calls, and one result per pending call with nothing after them. A rejected callback retires the parked prompt, and the request is planned like any other. While the prompt runs, a second copy of an already delivered callback fails with `history_conflict`. One-off requests (`cacheRetention: "none"`, `disableContinuation`, or no session ID) join only one-off parked prompts, never a persistent session's.
+
+**Diagnostics.** Materializations, retired continuations, duplicate callbacks, unavailable sources and receipt failures are written as metadata-only lines to `history-events.jsonl` in the provider config directory. Doctor shows the latest event and any failure to write the log. When imported messages include Antigravity replies, the registered Pi session gets a notice that native-only details were not carried.
+
+The provider never reads the `sessions.json` written by 0.1.21 and earlier. Those records hold only a message count and fingerprint saved before native completion, and their conversations can begin with a Markdown recap of earlier history, so no receipt-grade evidence can match their records to Pi messages. Such sessions continue through a full import with the notice.
 
 ## 7. Process crash and session recovery
 
@@ -212,16 +220,7 @@ On unexpected exit:
 - keep redacted exit code/signal/stderr tail;
 - do not restart in a tight loop.
 
-Next user request gets a fresh process/session and one-time Pi context reconstruction. This is the default reliable recovery path.
-
-Optional cross-process load algorithm, initially disabled:
-
-1. Persist `{piSessionId, acpSessionId, cwd, cliVersion, updatedAt}` atomically with mode 0600.
-2. On compatible CLI version, run a canary-safe `session/load` with replay suppression.
-3. Verify a sentinel/memory condition before trusting it.
-4. On any failure or known vulnerable version, abandon load and reconstruct; never retry load repeatedly against the same upstream record.
-
-Given open destructive load reports, shipping reconstruction first is a deliberate correctness choice.
+The next request is planned as in section 6. A conversation whose row counts still match its last receipt is restored with `session/load` or `session/resume`. One that crashed mid-turn has more rows than its receipt, so its verified prefix is copied into a new conversation instead. The crashed process's writer claim stays in place, which keeps the old conversation read-only.
 
 ## 8. Model switching
 
@@ -263,16 +262,17 @@ Do not execute Pi tool implementations directly from provider internals; that wo
 
 ## 10. State persistence
 
-Only non-secret metadata may be stored under Pi's data directory:
+Only non-secret metadata is stored under Pi's agent directory:
 
 ```text
-~/.pi/agent/pi-gemini-acp-provider/
-  models-v1.json       # validated ACP catalog + version/timestamp
-  sessions-v1.json     # optional load bindings; 0600, atomic rename
-  debug/               # opt-in redacted logs with retention cap
+$PI_CODING_AGENT_DIR/antigravity-acp-provider/
+  config.json            # permission, runtime-update and tool-activity modes
+  native-sessions.json   # generation catalogue; 0600, atomic rename under a short lock
+  native-history/        # one append-only receipt log per generation; 0700/0600
+  history-events.jsonl   # metadata-only history operation log; 0600
 ```
 
-Google OAuth credentials stay in Gemini CLI's store. API keys should use Pi auth storage and be injected over ACP, not written to this directory. Never persist prompt text, file content, permission diffs, stderr wholesale, or MCP bearer tokens.
+Writer claims live in the Antigravity data directory (`~/.gemini/antigravity-acp/pi-branching-claims/`) so every provider process sharing that storage sees them. Google OAuth credentials stay in Antigravity's own store. API keys use Pi auth storage and are injected over ACP. Never persist prompt text, file content, permission diffs, stderr wholesale, or MCP bearer tokens. Logout writes an empty catalogue and leaves native conversations and receipts on disk.
 
 ## 11. Shutdown ownership
 

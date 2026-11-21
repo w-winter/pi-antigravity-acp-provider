@@ -4,9 +4,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ModelsPublication, ModelsStoreEntry } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
+import { generationsFor, testHistory } from "./helpers/native-history.js";
 
 import { AntigravityAcpConnection, type AntigravityConnectionOptions } from "../src/acp/connection.js";
-import { AcpSessionStore } from "../src/acp/session-store.js";
 import { findSessionSelector, sessionModels } from "../src/acp/session-state.js";
 import { projectModels } from "../src/models.js";
 import { createAntigravityProvider } from "../src/provider.js";
@@ -120,7 +120,7 @@ describe("model selection integration", () => {
 	});
 
 	it("publishes discovered reasoning models and applies effort changes on a warm provider session", async () => {
-		const runtime = new AntigravityRuntime((options) => connection("split", options));
+		const runtime = new AntigravityRuntime((options) => connection("split", options), "yolo", testHistory());
 		const { provider } = createAntigravityProvider(runtime);
 		try {
 			let published = false;
@@ -141,7 +141,7 @@ describe("model selection integration", () => {
 	});
 
 	it("persists the discovered catalog and restores it during the next offline startup phase", async () => {
-		const runtime = new AntigravityRuntime((options) => connection("split", options));
+		const runtime = new AntigravityRuntime((options) => connection("split", options), "yolo", testHistory());
 		const { provider } = createAntigravityProvider(runtime);
 		const persisted: ModelsStoreEntry[] = [];
 		const publish = async ({ persist, update }: ModelsPublication) => {
@@ -159,7 +159,7 @@ describe("model selection integration", () => {
 		} finally { await runtime.close(); }
 
 		// A fresh process starts from the offline fallback, which lacks gemini-b.
-		const offline = new AntigravityRuntime(() => { throw new Error("offline restore must not spawn ACP"); });
+		const offline = new AntigravityRuntime(() => { throw new Error("offline restore must not spawn ACP"); }, "yolo", testHistory());
 		const restarted = createAntigravityProvider(offline).provider;
 		try {
 			expect(restarted.getModels().some((model) => model.id === "gemini-b")).toBe(false);
@@ -172,7 +172,7 @@ describe("model selection integration", () => {
 	});
 
 	it("keeps the offline fallback when nothing usable was persisted", async () => {
-		const offline = new AntigravityRuntime(() => { throw new Error("offline restore must not spawn ACP"); });
+		const offline = new AntigravityRuntime(() => { throw new Error("offline restore must not spawn ACP"); }, "yolo", testHistory());
 		const { provider } = createAntigravityProvider(offline);
 		const before = provider.getModels().map((model) => model.id);
 		let published = 0;
@@ -188,9 +188,9 @@ describe("model selection integration", () => {
 		} finally { await offline.close(); }
 	});
 
-	it("discards both warm and saved bindings after a partial selection, then safely retries the original model", async () => {
+	it("discards the warm binding after a partial selection, then resumes the same conversation with the original model", async () => {
 		const directory = fs.mkdtempSync(path.join(os.tmpdir(), "acp-selection-recovery-"));
-		const store = new AcpSessionStore(path.join(directory, "sessions.json"));
+		const store = testHistory();
 		const connections: AntigravityAcpConnection[] = [];
 		const runtime = new AntigravityRuntime((options) => {
 			const acp = connection("reject-low", options);
@@ -207,16 +207,18 @@ describe("model selection integration", () => {
 		try {
 			const first = await runtime.stream(modelA, context, options).stream.result();
 			expect(first.content).toEqual([{ type: "text", text: "gemini-a/high" }]);
-			expect(store.get(options.sessionId)).toBeDefined();
+			expect(generationsFor(store, options.sessionId)[0]).toBeDefined();
 			const next = { messages: [...context.messages, first, { role: "user" as const, content: "next", timestamp: 2 }] };
 			const failed = await runtime.stream(modelB, next, { ...options, reasoning: "low" }).stream.result();
 			expect(failed.stopReason).toBe("error");
 			expect((await runtime.snapshot()).bindings).toBe(0);
-			expect(store.get(options.sessionId)).toBeUndefined();
 			expect(connections[0]?.process.alive).toBe(false);
 			const retry = await runtime.stream(modelA, next, options).stream.result();
 			expect(retry.content).toEqual([{ type: "text", text: "gemini-a/high" }]);
 			expect(connections).toHaveLength(2);
+			// No prompt reached the failed selection, so the same native conversation is resumed unchanged.
+			expect(store.native.materialized).toEqual([]);
+			expect((await runtime.snapshot()).processes[0]?.sessionId).toBe(generationsFor(store, options.sessionId)[0]?.nativeSessionId);
 		} finally { await runtime.close(); fs.rmSync(directory, { recursive: true, force: true }); }
 	});
 });

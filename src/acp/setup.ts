@@ -11,6 +11,7 @@ import { loadConfig, type RuntimeUpdateMode } from "../config.js";
 import { resolveAntigravityAcpDirectory, resolveAntigravityAcpLaunch, type AntigravityLaunch } from "./antigravity.js";
 import { AntigravityAcpConnection } from "./connection.js";
 import { AntigravityAcpError } from "./errors.js";
+import { findQualifiedRuntime, platformHasQualifiedRuntime, type QualifiedRuntime } from "./native-contract.js";
 import {
 	compareRuntimeVersions,
 	latestManifestRelease,
@@ -30,7 +31,16 @@ const VALIDATION_TIMEOUT_MS = 90_000;
 const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60_000;
 const LOCK_POLL_MS = 250;
 const LOCK_STALE_MS = INSTALL_TIMEOUT_MS + 5 * 60_000;
-let inFlight: Promise<void> | undefined;
+let inFlight: Promise<RuntimeReadiness> | undefined;
+
+export type RuntimeReadiness =
+	| { kind: "ready" }
+	| { kind: "ready-with-pending-release"; runningVersion: string; pendingVersion: string };
+
+export type NativeContractStatus =
+	| { kind: "qualified"; runtime: QualifiedRuntime }
+	| { kind: "unqualified"; reason: string };
+
 
 interface RegistryEntry {
 	archive: string;
@@ -87,8 +97,10 @@ export interface RuntimeUpdateStatus {
 	latestVersion: string;
 	approvedVersion: string;
 	updateAvailable: boolean;
-	/** The latest upstream release is unapproved; approvedVersion remains installable. */
+	/** The registry is newer than the signed releases for this platform. */
 	approvalPending: boolean;
+	/** A newer signed release for this platform awaits native-history qualification. */
+	pendingVersion: string | undefined;
 	managed: boolean;
 	launch?: AntigravityLaunch;
 }
@@ -115,7 +127,29 @@ export function inspectRuntimeSetup(): RuntimeSetupStatus {
 	};
 }
 
-export function ensureAntigravityAcpReady(onProgress?: (message: string) => void): Promise<void> {
+export function activeNativeContract(): NativeContractStatus {
+	let launch: AntigravityLaunch;
+	try {
+		launch = resolveAntigravityAcpLaunch();
+	} catch {
+		return { kind: "unqualified", reason: "No Antigravity ACP runtime is installed" };
+	}
+	if (launch.source === "managed") return managedNativeContract(readInstallRecord(path.dirname(launch.command)));
+	return {
+		kind: "unqualified",
+		reason: launch.source === "env" ? "External runtime selected via AGY_ACP_BIN" : "External Antigravity ACP runtime selected",
+	};
+}
+
+function managedNativeContract(record: RuntimeInstallRecord | undefined): NativeContractStatus {
+	if (!record) return { kind: "unqualified", reason: "Managed Antigravity ACP install record is missing or invalid" };
+	const runtime = findQualifiedRuntime(record);
+	return runtime
+		? { kind: "qualified", runtime }
+		: { kind: "unqualified", reason: `Antigravity ACP ${record.version} (${record.platform}) is not qualified for native history` };
+}
+
+export function ensureAntigravityAcpReady(onProgress?: (message: string) => void): Promise<RuntimeReadiness> {
 	inFlight ??= ensureOnce(onProgress).finally(() => {
 		inFlight = undefined;
 	});
@@ -124,7 +158,7 @@ export function ensureAntigravityAcpReady(onProgress?: (message: string) => void
 
 export async function checkAntigravityAcpUpdate(force = false): Promise<RuntimeUpdateStatus> {
 	const key = platformKey();
-	const { release, officialVersion } = await resolveLatestRelease(key, force);
+	const { release, officialVersion, approvalPending, pendingVersion } = await resolveLatestRelease(key, force);
 	let launch: AntigravityLaunch | undefined;
 	try {
 		launch = resolveAntigravityAcpLaunch();
@@ -137,10 +171,30 @@ export async function checkAntigravityAcpUpdate(force = false): Promise<RuntimeU
 		latestVersion: officialVersion,
 		approvedVersion: release.version,
 		updateAvailable: installedVersion === undefined || compareRuntimeVersions(installedVersion, release.version) < 0,
-		approvalPending: compareRuntimeVersions(release.version, officialVersion) < 0,
+		approvalPending,
+		pendingVersion,
 		managed: launch === undefined || launch.source === "managed",
 		...(launch ? { launch } : {}),
 	};
+}
+
+/** `announced` holds the pending versions already reported in this Pi process; a version is reported once. */
+export async function checkAntigravityAcpSessionUpdate(mode: RuntimeUpdateMode, announced: Set<string>): Promise<{
+	update: RuntimeUpdateStatus;
+	pendingNotice?: string;
+} | undefined> {
+	if (mode !== "notify" && !platformHasQualifiedRuntime(platformKey())) return undefined;
+	const update = await checkAntigravityAcpUpdate();
+	const { pendingVersion, approvedVersion } = update;
+	if (!pendingVersion || !update.managed) return { update };
+
+	if (announced.has(pendingVersion)) return { update };
+	announced.add(pendingVersion);
+	return { update, pendingNotice: pendingQualificationMessage(pendingVersion, approvedVersion) };
+}
+
+function pendingQualificationMessage(pendingVersion: string, approvedVersion: string): string {
+	return `Antigravity ACP ${pendingVersion} is available but awaits local native-history qualification. The approved release is ${approvedVersion}.`;
 }
 
 export async function updateAntigravityAcpRuntime(
@@ -154,17 +208,18 @@ export async function updateAntigravityAcpRuntime(
 			"The selected Antigravity ACP runtime is externally managed. Update it with its own installer; no managed runtime was installed.",
 		);
 	}
-	const { release, officialVersion } = await resolveLatestRelease(platformKey(), true);
-	if (compareRuntimeVersions(release.version, officialVersion) < 0) {
+	const { release, officialVersion, approvalPending, pendingVersion } = await resolveLatestRelease(platformKey(), true);
+	if (approvalPending) {
 		onProgress?.(
 			`Antigravity ACP ${officialVersion} is awaiting a signed runtime manifest; using approved release ${release.version}.`,
 		);
 	}
+	if (pendingVersion) onProgress?.(pendingQualificationMessage(pendingVersion, release.version));
 	onProgress?.(`Verified signed runtime manifest for Antigravity ACP ${release.version}.`);
 	return installRuntime(release, onProgress);
 }
 
-async function ensureOnce(onProgress?: (message: string) => void): Promise<void> {
+async function ensureOnce(onProgress?: (message: string) => void): Promise<RuntimeReadiness> {
 	configureDefaultAuth();
 	let launch: AntigravityLaunch | undefined;
 	try {
@@ -173,34 +228,70 @@ async function ensureOnce(onProgress?: (message: string) => void): Promise<void>
 		// Install the latest signed release below.
 	}
 
-	if (launch && launch.source !== "managed") return;
+	if (launch && launch.source !== "managed") return { kind: "ready" };
 	if (launch) repairRuntimeExecutablePermissions(path.dirname(launch.command));
-	if (launch && loadConfig().runtimeUpdates !== "automatic") return;
+
+	if (launch && loadConfig().runtimeUpdates !== "automatic") return { kind: "ready" };
 
 	let resolved: Awaited<ReturnType<typeof resolveLatestRelease>>;
 	try {
 		resolved = await resolveLatestRelease(platformKey(), false);
 	} catch (error) {
-		// Registry or manifest outages must not disable a working managed runtime.
-		if (launch) return;
+		// Registry, manifest or qualification problems must not disable a working managed runtime.
+		if (launch) return { kind: "ready" };
 		throw error;
 	}
-	const { release } = resolved;
-	const installedVersion = launch ? readInstallRecord(path.dirname(launch.command))?.version : undefined;
-	if (installedVersion && compareRuntimeVersions(installedVersion, release.version) >= 0) return;
-	await installRuntime(release, onProgress);
+	const { release, pendingVersion } = resolved;
+	const installed = launch ? readInstallRecord(path.dirname(launch.command)) : undefined;
+	// Qualification selects what is installed; it never stops an installed runtime from running.
+	// History reconstruction checks activeNativeContract() itself. A newer install is never
+	// downgraded; an equal version is replaced only when a qualified archive differs from it.
+	const runningVersion = installed && keepsInstalled(installed, release)
+		? installed.version
+		: (await installRuntime(release, onProgress)).version;
+	return pendingVersion && compareRuntimeVersions(pendingVersion, runningVersion) > 0
+		? { kind: "ready-with-pending-release", runningVersion, pendingVersion }
+		: { kind: "ready" };
+}
+
+function keepsInstalled(installed: RuntimeInstallRecord, release: ResolvedRuntimeRelease): boolean {
+	const order = compareRuntimeVersions(installed.version, release.version);
+	return order > 0 || (order === 0 &&
+		(installed.archiveSha256 === release.archiveSha256 || !platformHasQualifiedRuntime(release.platform)));
+}
+
+interface LatestRelease {
+	release: ResolvedRuntimeRelease;
+	officialVersion: string;
+	approvalPending: boolean;
+	/** Newer signed release that awaits local native-history qualification, if any. */
+	pendingVersion: string | undefined;
 }
 
 async function resolveLatestRelease(
 	key: string,
 	force: boolean,
-): Promise<{ release: ResolvedRuntimeRelease; officialVersion: string }> {
+): Promise<LatestRelease> {
 	const [manifest, official] = await Promise.all([
 		loadRuntimeManifest(force),
 		fetchOfficialRelease(key, force),
 	]);
-	const approved = latestManifestRelease(manifest);
-	const selected = selectApprovedRelease(manifest, official.version) ?? approved;
+	let selected = selectApprovedRelease(manifest, official.version) ?? latestManifestRelease(manifest);
+	let signedVersion = selected.version;
+	let pendingVersion: string | undefined;
+	if (platformHasQualifiedRuntime(key)) {
+		const releases = manifest.releases.filter((release) => release.platforms[key])
+			.sort((left, right) => compareRuntimeVersions(right.version, left.version));
+		const qualified = releases.find(({ version, platforms }) =>
+			findQualifiedRuntime({ version, platform: key, archiveSha256: platforms[key]!.archiveSha256 }),
+		);
+		if (!qualified) {
+			throw new AntigravityAcpError("spawn", `No signed Antigravity ACP release is qualified for native history on ${key}.`);
+		}
+		selected = qualified;
+		signedVersion = releases[0]!.version;
+		if (compareRuntimeVersions(signedVersion, selected.version) > 0) pendingVersion = signedVersion;
+	}
 	const asset = selected.platforms[key];
 	if (!asset) throw new Error(`No signed Antigravity ACP ${selected.version} build for ${key}`);
 	if (selected.version === official.version && asset.archive !== official.entry.archive) {
@@ -209,6 +300,8 @@ async function resolveLatestRelease(
 	return {
 		release: { version: selected.version, platform: key, ...asset },
 		officialVersion: official.version,
+		approvalPending: compareRuntimeVersions(signedVersion, official.version) < 0,
+		pendingVersion,
 	};
 }
 
@@ -288,6 +381,12 @@ async function installRuntime(
 				return { version: current.record.version, changed: false, binary: current.binary };
 			}
 			if (current && compareRuntimeVersions(current.record.version, release.version) > 0) {
+				if (platformHasQualifiedRuntime(release.platform)) {
+					const contract = managedNativeContract(current.record);
+					if (contract.kind === "unqualified") {
+						throw new Error(`${contract.reason}; the updater will not downgrade it`);
+					}
+				}
 				return { version: current.record.version, changed: false, binary: current.binary };
 			}
 

@@ -26,7 +26,7 @@ export async function runSetupWizard(
 			);
 			return;
 		}
-		await runtime.loginGoogle(
+		await runtime.account.loginGoogle(
 			undefined,
 			(message) => ui.notify(message, "info"),
 			{
@@ -59,14 +59,14 @@ export async function runSetupWizard(
 	}
 
 	ui.notify("Validating authentication and discovering models…", "info");
-	const health = await runtime.authHealth(
+	const health = await runtime.account.authHealth(
 		localAuth.status === "api-key-env" ? process.env.GEMINI_API_KEY : MANAGED_AUTH_MARKER,
 	);
 	if (!health.networkValid) {
 		ui.notify(`Antigravity authentication probe failed: ${health.error ?? "unknown error"}`, "error");
 		return;
 	}
-	const models = await runtime.discoverModels(
+	const models = await runtime.account.discoverModels(
 		localAuth.status === "api-key-env" ? process.env.GEMINI_API_KEY : MANAGED_AUTH_MARKER,
 	);
 	const runtimeStatus = await runtime.snapshot();

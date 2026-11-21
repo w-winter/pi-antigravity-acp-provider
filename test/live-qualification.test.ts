@@ -1,9 +1,20 @@
-import type { Tool } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Context, Model, Tool, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import zlib from "node:zlib";
 import { Type } from "typebox";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { AntigravityAcpConnection } from "../src/acp/connection.js";
+import { STEP_STATUS, STEP_TYPE } from "../src/acp/native-contract.js";
+import { NativeHistoryStore } from "../src/acp/native-history.js";
+import { NativeSessionCatalog, type GenerationRecord } from "../src/acp/session-store.js";
+import { MANAGED_AUTH_MARKER } from "../src/constants.js";
+import { createNativeHistoryBackend, type RuntimeHistory } from "../src/history-sync.js";
 import { PiMcpBridge } from "../src/mcp/bridge.js";
+import { AntigravityRuntime } from "../src/runtime.js";
 
 const enabled = process.env.PI_ANTIGRAVITY_ACP_QUALIFY === "1";
 
@@ -152,3 +163,246 @@ describe.skipIf(!enabled)("live Antigravity ACP qualification", () => {
 		}
 	}, 180_000);
 });
+
+/** One live turn as recorded in the evidence file. */
+interface LiveTurn {
+	step: string;
+	piSessionId: string;
+	nativeSessionId: string | undefined;
+	restored: boolean | undefined;
+	newGenerations: Array<{ id: string; source: GenerationRecord["source"] }>;
+	stopReason: AssistantMessage["stopReason"];
+	error: string | undefined;
+	text: string;
+	usage: { input: number; cacheRead: number; output: number };
+}
+
+// Contained authenticated branching checks. They use the cached Antigravity login and the real
+// native store, but a temporary provider catalogue and workspace. Every conversation they create
+// is listed in that catalogue and removed afterwards; no existing conversation is touched.
+describe.skipIf(!enabled)("live session branching", () => {
+	const liveModel: Model<"antigravity-acp"> = {
+		id: "gemini-3.8-flash-low", name: "Gemini 3.8 Flash (low)", api: "antigravity-acp", provider: "antigravity-acp", baseUrl: "",
+		reasoning: false, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1_000_000, maxTokens: 8192,
+	};
+	const lookup: Tool = { name: "live_lookup", description: "Returns the value stored for a key. Call it only when the user asks.", parameters: Type.Object({ key: Type.String() }) };
+	const store = new NativeHistoryStore();
+	const claimsDirectory = path.join(store.directory, "pi-branching-claims");
+	const claimsDirectoryExisted = fs.existsSync(claimsDirectory);
+	const existingConversations = new Set(fs.existsSync(store.conversations) ? fs.readdirSync(store.conversations) : []);
+	const turns: LiveTurn[] = [];
+	const notices: string[] = [];
+	const runtimes: AntigravityRuntime[] = [];
+	let root: string;
+	let workspace: string;
+	let history: RuntimeHistory;
+	let toolExecutions = 0;
+
+	beforeAll(() => {
+		root = fs.mkdtempSync(path.join(os.tmpdir(), "paap-live-branching-"));
+		workspace = path.join(root, "workspace");
+		fs.mkdirSync(workspace);
+		history = { catalog: new NativeSessionCatalog(path.join(root, "config")), native: createNativeHistoryBackend() };
+	});
+
+	afterAll(async () => {
+		await Promise.all(runtimes.map((runtime) => runtime.close()));
+		// Writer claims are released when each process's exit is observed.
+		await new Promise((resolve) => setTimeout(resolve, 500));
+		const created = history.catalog.generations().map((record) => record.nativeSessionId);
+		const evidence = { created, turns, notices, toolExecutions };
+		const output = process.env.PI_ANTIGRAVITY_LIVE_ARTIFACTS ?? os.tmpdir();
+		fs.mkdirSync(output, { recursive: true });
+		const evidenceFile = path.join(output, `live-branching-${Date.now()}.json`);
+		fs.writeFileSync(evidenceFile, `${JSON.stringify(evidence, null, 2)}\n`);
+		console.log(`Live branching evidence: ${evidenceFile}`);
+		for (const id of created) {
+			store.discard(id);
+			fs.rmSync(path.join(claimsDirectory, `${id}.json`), { force: true });
+		}
+		if (!claimsDirectoryExisted && fs.existsSync(claimsDirectory) && fs.readdirSync(claimsDirectory).length === 0) fs.rmdirSync(claimsDirectory);
+		for (const name of existingConversations) expect(fs.existsSync(path.join(store.conversations, name))).toBe(true);
+		for (const id of created) expect(store.exists(id)).toBe(false);
+		fs.rmSync(root, { recursive: true, force: true });
+	});
+
+	function runtime(): AntigravityRuntime {
+		const created = new AntigravityRuntime((options) => new AntigravityAcpConnection({ ...options, operationTimeoutMs: 120_000 }), "yolo", history);
+		runtimes.push(created);
+		return created;
+	}
+
+	function register(target: AntigravityRuntime, piSessionId: string, parent?: string): void {
+		target.registerPiSession({
+			piSessionId, sessionFile: path.join(root, `${piSessionId}.jsonl`), cwd: workspace,
+			parentSessionFile: parent ? path.join(root, `${parent}.jsonl`) : undefined, parentPiSessionId: undefined,
+			notify: (message) => notices.push(message),
+		});
+	}
+
+	function generations(piSessionId: string): GenerationRecord[] {
+		return history.catalog.generations().filter((record) => record.owner.kind === "pi-file" && record.owner.piSessionId === piSessionId);
+	}
+
+	async function send(target: AntigravityRuntime, piSessionId: string, step: string, messages: Context["messages"]): Promise<AssistantMessage> {
+		const before = new Set(history.catalog.generations().map((record) => record.nativeSessionId));
+		const writer = target.stream(liveModel, { messages, tools: [lookup] }, { sessionId: piSessionId, apiKey: MANAGED_AUTH_MARKER });
+		for await (const _event of writer.stream) void _event;
+		const reply = writer.message;
+		const added = history.catalog.generations().filter((record) => !before.has(record.nativeSessionId));
+		const binding = (await target.snapshot()).processes.find((process) => process.key === `sid:${piSessionId}`);
+		turns.push({
+			step, piSessionId, nativeSessionId: binding?.sessionId, restored: binding?.restored,
+			newGenerations: added.map((record) => ({ id: record.nativeSessionId, source: record.source })),
+			stopReason: reply.stopReason, error: reply.errorMessage, text: text(reply).slice(0, 400),
+			usage: { input: reply.usage.input, cacheRead: reply.usage.cacheRead, output: reply.usage.output },
+		});
+		return reply;
+	}
+
+	/** Runs one completed Pi tool exchange: [prompt, tool slice, results, final reply]. */
+	async function toolExchange(target: AntigravityRuntime, piSessionId: string): Promise<Context["messages"]> {
+		const prompt = user("Call the live_lookup tool exactly once with key ALPHA. After it returns, reply with only the value it returned.");
+		const slice = await send(target, piSessionId, "tool slice", [prompt]);
+		const calls = slice.content.filter((block) => block.type === "toolCall");
+		expect(calls.length).toBeGreaterThan(0);
+		const results: ToolResultMessage[] = calls.map((call) => {
+			toolExecutions += 1;
+			return { role: "toolResult", toolCallId: call.id, toolName: call.name, content: [{ type: "text", text: "VALUE_ALPHA_6274" }], isError: false, timestamp: Date.now() };
+		});
+		const reply = await send(target, piSessionId, "tool reply", [prompt, slice, ...results]);
+		expect(reply.stopReason).toBe("stop");
+		expect(text(reply)).toContain("VALUE_ALPHA_6274");
+		return [prompt, slice, ...results, reply];
+	}
+
+	const recall = "Without calling any tools, list every marker word I asked you to remember in this conversation, and the value the lookup tool returned. Reply with only those words.";
+
+	it("isolates a fork, alternates tree branches and reopens both sessions without replaying tools", async () => {
+		const first = runtime();
+		register(first, "live-parent");
+		const shared = await toolExchange(first, "live-parent");
+		const executions = toolExecutions;
+
+		const parentMarker = user("Remember the marker word PARENTONLY31. Reply only OK.");
+		const parentAck = await send(first, "live-parent", "parent marker", [...shared, parentMarker]);
+		const parentRecallQuestion = user(recall);
+		const parentRecall = await send(first, "live-parent", "parent recall", [...shared, parentMarker, parentAck, parentRecallQuestion]);
+		expect(text(parentRecall)).toMatch(/PARENTONLY31/u);
+		expect(text(parentRecall)).toMatch(/VALUE_ALPHA_6274/u);
+
+		register(first, "live-child", "live-parent");
+		const childMarker = user("Remember the marker word CHILDONLY58. Reply only OK.");
+		const childAck = await send(first, "live-child", "child marker", [...shared, childMarker]);
+		const [parentGeneration] = generations("live-parent");
+		expect(generations("live-child")[0]?.source).toEqual({ nativeSessionId: parentGeneration?.nativeSessionId, receiptCount: shared.length });
+		const childRecallQuestion = user(recall);
+		const childRecall = await send(first, "live-child", "child recall", [...shared, childMarker, childAck, childRecallQuestion]);
+		expect(text(childRecall)).toMatch(/CHILDONLY58/u);
+		expect(text(childRecall)).toMatch(/VALUE_ALPHA_6274/u);
+		expect(text(childRecall)).not.toMatch(/PARENTONLY31/u);
+
+		// /tree back to the shared point in the parent, take another branch, then return to the first one.
+		const branchMarker = user("Remember the marker word BRANCHB77. Reply only OK.");
+		const branchAck = await send(first, "live-parent", "branch b marker", [...shared, branchMarker]);
+		const branchRecall = await send(first, "live-parent", "branch b recall", [...shared, branchMarker, branchAck, user(recall)]);
+		expect(text(branchRecall)).toMatch(/BRANCHB77/u);
+		expect(text(branchRecall)).not.toMatch(/PARENTONLY31/u);
+		const parentPath = [...shared, parentMarker, parentAck, parentRecallQuestion, parentRecall];
+		const generationsBeforeReturn = history.catalog.generations().length;
+		const returned = await send(first, "live-parent", "return to parent branch", [...parentPath, user(recall)]);
+		expect(history.catalog.generations()).toHaveLength(generationsBeforeReturn);
+		expect(text(returned)).toMatch(/PARENTONLY31/u);
+		expect(text(returned)).not.toMatch(/BRANCHB77|CHILDONLY58/u);
+		await first.close();
+
+		const reopened = runtime();
+		register(reopened, "live-parent");
+		register(reopened, "live-child", "live-parent");
+		const childPath = [...shared, childMarker, childAck, childRecallQuestion, childRecall];
+		const parentAgain = await send(reopened, "live-parent", "reopened parent", [...parentPath, user(recall), returned, user(recall)]);
+		const childAgain = await send(reopened, "live-child", "reopened child", [...childPath, user(recall)]);
+		expect(history.catalog.generations()).toHaveLength(generationsBeforeReturn);
+		expect((await reopened.snapshot()).processes.every((process) => process.restored)).toBe(true);
+		expect(text(parentAgain)).toMatch(/PARENTONLY31/u);
+		expect(text(parentAgain)).not.toMatch(/CHILDONLY58|BRANCHB77/u);
+		expect(text(childAgain)).toMatch(/CHILDONLY58/u);
+		expect(text(childAgain)).not.toMatch(/PARENTONLY31|BRANCHB77/u);
+		expect(toolExecutions).toBe(executions);
+	}, 900_000);
+
+	it("imports compacted, foreign, image and interrupted parallel history that the backend accepts", async () => {
+		const target = runtime();
+		register(target, "live-import");
+		const assistant = (content: AssistantMessage["content"], provider: string, stopReason: AssistantMessage["stopReason"]): AssistantMessage => ({
+			role: "assistant", content, api: provider === "antigravity-acp" ? "antigravity-acp" : "anthropic-messages", provider, model: provider === "antigravity-acp" ? liveModel.id : "claude-test",
+			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+			stopReason, timestamp: Date.now(),
+		});
+		const selected: Context["messages"] = [
+			user("The conversation history before this point was compacted into the following summary:\n\n<summary>\nThe project codename is COMPACTHERON12.\n</summary>"),
+			assistant([{ type: "thinking", thinking: "The user prefers the word FOREIGNTHOUGHT5." }, { type: "text", text: "Noted. My marker is FOREIGNTEXT88." }], "anthropic", "stop"),
+			user([{ type: "text", text: "Here is an image. Remember its color." }, { type: "image", mimeType: "image/png", data: solidPng([220, 20, 20]) }]),
+			assistant([{ type: "text", text: "I have seen the image." }], "antigravity-acp", "stop"),
+			user("Look up keys ONE and TWO in parallel."),
+			assistant([
+				{ type: "toolCall", id: "live-call-one", name: "live_lookup", arguments: { key: "ONE" } },
+				{ type: "toolCall", id: "live-call-two", name: "live_lookup", arguments: { key: "TWO" } },
+			], "antigravity-acp", "toolUse"),
+			{ role: "toolResult", toolCallId: "live-call-two", toolName: "live_lookup", content: [{ type: "text", text: "VALUE_TWO_44" }], isError: false, timestamp: Date.now() },
+			user("Without calling any tools, answer on five lines: 1) the project codename, 2) the other assistant's marker, 3) the color of the image, 4) the value returned for key TWO, 5) whether any result came back for key ONE (yes or no)."),
+		];
+		const executions = toolExecutions;
+		const reply = await send(target, "live-import", "structured import", selected);
+		expect(reply.stopReason).toBe("stop");
+		const answer = text(reply);
+		expect(answer).toMatch(/COMPACTHERON12/u);
+		expect(answer).toMatch(/FOREIGNTEXT88/u);
+		expect(answer).toMatch(/red/iu);
+		expect(answer).toMatch(/VALUE_TWO_44/u);
+		expect(answer.trim().split("\n").at(-1)).toMatch(/\bno\b/iu);
+		expect(toolExecutions).toBe(executions);
+
+		const [generation] = generations("live-import");
+		expect(generation?.source).toBeNull();
+		const db = new DatabaseSync(path.join(store.conversations, `${generation!.nativeSessionId}.db`), { readOnly: true });
+		try {
+			const results = db.prepare("SELECT status FROM steps WHERE step_type = ? ORDER BY idx").all(STEP_TYPE.mcpTool).map((row) => Number(row.status));
+			expect(results.slice(0, 2)).toEqual([STEP_STATUS.error, STEP_STATUS.done]);
+		} finally {
+			db.close();
+		}
+		expect(notices.some((notice) => notice.includes("native-only details"))).toBe(true);
+	}, 600_000);
+
+	function user(content: UserMessage["content"]): UserMessage {
+		return { role: "user", content, timestamp: Date.now() };
+	}
+
+	function text(message: AssistantMessage): string {
+		return message.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("");
+	}
+});
+
+/** A solid-color RGB PNG, as base64. */
+function solidPng(rgb: readonly [number, number, number], size = 64): string {
+	const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(size * 3).map((_value, index) => rgb[index % 3]!)]);
+	const chunk = (type: string, data: Buffer) => {
+		const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+		const length = Buffer.alloc(4);
+		length.writeUInt32BE(data.length);
+		const crc = Buffer.alloc(4);
+		crc.writeUInt32BE(zlib.crc32(body));
+		return Buffer.concat([length, body, crc]);
+	};
+	const header = Buffer.alloc(13);
+	header.writeUInt32BE(size, 0);
+	header.writeUInt32BE(size, 4);
+	header.set([8, 2, 0, 0, 0], 8);
+	return Buffer.concat([
+		Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+		chunk("IHDR", header),
+		chunk("IDAT", zlib.deflateSync(Buffer.concat(Array.from({ length: size }, () => row)))),
+		chunk("IEND", Buffer.alloc(0)),
+	]).toString("base64");
+}

@@ -2,6 +2,7 @@ import { normalizeContext } from "@earendil-works/pi-ai";
 import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
+import { testHistory } from "./helpers/native-history.js";
 
 import { AntigravityAcpConnection } from "../src/acp/connection.js";
 import { FALLBACK_MODELS } from "../src/models.js";
@@ -22,7 +23,7 @@ describe("native Pi provider", () => {
 				return prompt(request, signal);
 			};
 			return connection;
-		});
+		}, "yolo", testHistory());
 		try {
 			const { provider } = createAntigravityProvider(runtime);
 			const stream = provider.streamSimple(model, normalizeContext({
@@ -43,6 +44,8 @@ describe("native Pi provider", () => {
 	it("routes tools added by a transcript delta through the MCP bridge", async () => {
 		const runtime = new AntigravityRuntime(
 			(options) => new AntigravityAcpConnection({ ...options, command: process.execPath, args: [fakeAgent] }),
+			"yolo",
+			testHistory(),
 		);
 		try {
 			const { provider } = createAntigravityProvider(runtime);

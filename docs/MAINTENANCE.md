@@ -19,9 +19,30 @@ ACP SDK 2.x removes `ClientSideConnection`. The provider uses `client().onReques
 
 TypeScript 7.0.2 is supported. The multiprocess session-store tests bundle the actual implementation with explicitly declared esbuild, avoiding removed compiler APIs while retaining independent process lock contention. Node 26 declarations are intentionally excluded until that runtime is supported.
 
+## Native history qualification
+
+Run the native history experiments on Apple silicon macOS with the pinned Antigravity ACP 1.5.0 executables and the matching locally extracted descriptor set. The qualification script uses `protobufjs` to inspect and encode fixture records and `ws` to connect to the native harness. Both are development dependencies.
+
+```bash
+PI_ANTIGRAVITY_NATIVE_ARTIFACTS=/absolute/path/to/an/existing/output-directory \
+PI_ANTIGRAVITY_NATIVE_BIN_DIR=/absolute/path/to/the/1.5.0/install \
+PI_ANTIGRAVITY_NATIVE_SCHEMA_DIR=/absolute/path/to/the/1.5.0/descriptor-export \
+npm run test:native-history
+```
+
+Use an install directory containing both `agy_acp_server.par` and `localharness_external`. Supply a descriptor export with `source-manifest.json` and a `schemas/` directory of protobuf descriptor JSON files. The script checks both executable hashes and records the descriptor hashes in the run manifest.
+
+Each run uses a synthetic home and workspace. The runtime sends model and tool requests to a loopback fixture and writes its state into the run directory. Check `assertions.json` for completed checks and any failure, and `model-requests.jsonl` and `tool-executions.jsonl` for the evidence. The parallel batch check compares an import already in call order with one whose results are put in call order during import.
+
+The assistant import check verifies that text and attributed thinking retain their relative order, followed by tool calls and their paired results. See the [1.5.0 qualification record](plans/session-branching-native-contract-1.5.0.md) for the tested layouts.
+
+The test bundles the provider's own importer and native store from `src/` with esbuild and runs them against the runtime after the fixture checks. Those final checks restore an import built by `importRecords` and `NativeHistoryStore`, and a copy of an ACP-created conversation plus an imported tail. A change to either module needs a passing run.
+
+To qualify another runtime build, run the suite with that build's executables and descriptor export, fix any failing encoding, and add an entry to `QUALIFIED_RUNTIMES` in `src/acp/native-contract.ts` with the release version, platform key, signed archive SHA-256 and a new `contractId`. The updater installs only builds listed there. Each generation records the contract it was written under, and the planner copies only from generations of the active contract, so the first prompt of each session after a runtime change imports its selected history in full.
+
 ## Profiles
 
-`PI_CODING_AGENT_DIR` selects provider configuration and saved ACP bindings. Initial configuration migration copies only permission/update settings, preserves the source, and never overwrites an existing target. Sessions are not migrated. Antigravity's own credentials and managed runtime are still shared; a Pi profile is not an Antigravity account sandbox.
+`PI_CODING_AGENT_DIR` selects provider configuration, the native session catalogue and its receipts. Initial configuration migration copies only permission/update settings, preserves the source, and never overwrites an existing target. Sessions are not migrated. Antigravity's own credentials and managed runtime are still shared; a Pi profile is not an Antigravity account sandbox.
 
 ## Release checklist
 

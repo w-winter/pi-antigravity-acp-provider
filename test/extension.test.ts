@@ -4,8 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { testHistory, type TestHistory } from "./helpers/native-history.js";
 import { AntigravityAcpConnection } from "../src/acp/connection.js";
 import { AntigravityAcpError } from "../src/acp/errors.js";
+import * as runtimeManifest from "../src/acp/runtime-manifest.js";
 import { parseUsageQuota } from "../src/acp/usage-quota.js";
 import { QUOTA_REQUEST_CHANNEL } from "../src/constants.js";
 import { PERMISSION_TOOL_NAME } from "../src/runtime.js";
@@ -28,6 +30,7 @@ let log: string;
 let registry: FakeProviderRegistry;
 let loaded: Array<{ pi: FakeExtensionApi; ctx: FakeContext }>;
 let connections: AntigravityAcpConnection[];
+let history: TestHistory;
 
 beforeEach(() => {
 	root = fs.mkdtempSync(path.join(os.tmpdir(), "acp-extension-"));
@@ -38,7 +41,9 @@ beforeEach(() => {
 	// Never read or migrate a developer's real configuration.
 	vi.stubEnv("PI_CODING_AGENT_DIR", path.join(root, "agent"));
 	vi.spyOn(os, "homedir").mockReturnValue(path.join(root, "home"));
+	vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockRejectedValue(new Error("No network in extension tests")));
 	registry = new Map();
+	history = testHistory();
 	loaded = [];
 	connections = [];
 });
@@ -47,6 +52,7 @@ afterEach(async () => {
 	for (const { pi, ctx } of loaded.splice(0)) await pi.emit("session_shutdown", { reason: "quit" }, ctx);
 	vi.restoreAllMocks();
 	vi.unstubAllEnvs();
+	vi.unstubAllGlobals();
 	fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -61,16 +67,16 @@ async function load(sessionId: string, events?: FakeExtensionApi["api"]["events"
 			args: [fakeAgent], env: { ...process.env, FAKE_AGENT_LOG_FILE: log } });
 		connections.push(connection);
 		return connection;
-	});
+	}, history);
 	const ctx = createFakeContext({ sessionId, cwd: root });
 	loaded.push({ pi, ctx });
 	return { pi, ctx };
 }
 
-// load() imports a fresh module graph; spy on that graph's runtime class.
+// load() imports a fresh module graph; spy on that graph's account class.
 async function spyQuota() {
-	const { AntigravityRuntime } = await import("../src/runtime.js");
-	return vi.spyOn(AntigravityRuntime.prototype, "quota");
+	const { AntigravityAccount } = await import("../src/account.js");
+	return vi.spyOn(AntigravityAccount.prototype, "quota");
 }
 
 function stream(messages: Context["messages"], sessionId: string, provider = registry.get("antigravity-acp")) {
@@ -113,6 +119,32 @@ describe("extension entry point", () => {
 		await stream([user("hello"), first, user("next", 2)], "parent");
 		expect(connections).toHaveLength(2);
 		expect(parentConnection!.process.alive).toBe(true);
+	});
+
+	it("lets an in-memory fork copy from the session its manager hosted before the fork", async () => {
+		const manager = {
+			id: "memory-parent",
+			getSessionId() { return this.id; },
+			getSessionFile: () => undefined,
+			getHeader: () => null,
+		};
+		const parent = await load("memory-parent");
+		const parentCtx = { ...parent.ctx, sessionManager: manager };
+		await parent.pi.emit("session_start", { reason: "startup" }, parentCtx);
+		const first = await stream([user("hello")], "memory-parent");
+		expect(first.stopReason).toBe("stop");
+		const parentGeneration = history.catalog.generations()[0];
+
+		// Pi tears the parent down, then starts the child on the same manager with a new session ID.
+		await parent.pi.emit("session_shutdown", { reason: "fork" }, parentCtx);
+		loaded.splice(loaded.findIndex((entry) => entry.pi === parent.pi), 1);
+		manager.id = "memory-child";
+		const child = await load("memory-child");
+		await child.pi.emit("session_start", { reason: "fork" }, { ...child.ctx, sessionManager: manager });
+		const reply = await stream([user("hello"), first, user("child turn", 2)], "memory-child");
+		expect(reply.stopReason).toBe("stop");
+		expect(history.native.materialized).toHaveLength(1);
+		expect(history.native.materialized[0]?.prefix?.sourceId).toBe(parentGeneration?.nativeSessionId);
 	});
 
 	it("resolves a permission parked through one instance with another instance's permission tool", async () => {
@@ -201,6 +233,68 @@ describe("extension entry point", () => {
 		await command.handler("permissions auto-edit", ctx as never);
 		expect(ctx.ui.notify.mock.calls.at(-1)).toEqual(["Antigravity permission mode: auto-edit.", "info"]);
 		expect(loadConfig()).toEqual({ permissions: "auto_edit", runtimeUpdates: "notify", toolActivity: "off" });
+	});
+
+	it("warns about a waiting release across update modes and reports it in doctor", async () => {
+		const platform = process.platform;
+		const arch = process.arch;
+		Object.defineProperty(process, "platform", { value: "darwin" });
+		Object.defineProperty(process, "arch", { value: "arm64" });
+		vi.stubEnv("AGY_ACP_BIN", "");
+		vi.stubEnv("PATH", "");
+		const key = "darwin-aarch64";
+		const manifest = runtimeManifest.readBundledRuntimeManifest();
+		const waiting = (version: string) => ({
+			version,
+			platforms: { [key]: {
+				...runtimeManifest.latestManifestRelease(manifest).platforms[key]!,
+				archive: `https://dl.google.com/agy-extensions/releases/agy-acp-server-${version}-darwin-aarch64.zip`,
+			} },
+		});
+		let release = waiting("1.5.2");
+		const trusted = () => ({ ...manifest, releases: [...manifest.releases, release] });
+		// Each load() imports a fresh module graph, so trust the test release in that graph's manifest parser.
+		const trustWaitingRelease = async () => {
+			const loadedManifest = await import("../src/acp/runtime-manifest.js");
+			vi.spyOn(loadedManifest, "parseTrustedRuntimeManifest").mockImplementation((text) =>
+				text === JSON.stringify(trusted()) ? trusted() : runtimeManifest.parseTrustedRuntimeManifest(text));
+		};
+		vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url) => {
+			if (url === runtimeManifest.RUNTIME_MANIFEST_URL) return new Response(JSON.stringify(trusted()));
+			if (String(url).endsWith("/antigravity-acp/agent.json")) {
+				return Response.json({
+					version: release.version,
+					distribution: { binary: { [key]: { archive: release.platforms[key]!.archive } } },
+				});
+			}
+			throw new Error(`Unexpected download: ${String(url)}`);
+		}));
+		try {
+			const first = await load("automatic");
+			await trustWaitingRelease();
+			await first.pi.emit("session_start", {}, first.ctx);
+			expect(first.ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("1.5.2 is available but awaits"), "warning");
+
+			const manual = await load("manual");
+			await trustWaitingRelease();
+			const { saveRuntimeUpdateMode } = await import("../src/config.js");
+			const { checkAntigravityAcpUpdate } = await import("../src/acp/setup.js");
+			saveRuntimeUpdateMode("manual");
+			await manual.pi.emit("session_start", {}, manual.ctx);
+			expect(manual.ctx.ui.notify).not.toHaveBeenCalled();
+
+			release = waiting("1.5.3");
+			await checkAntigravityAcpUpdate(true);
+			await manual.pi.emit("session_start", {}, manual.ctx);
+			expect(manual.ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("1.5.3 is available but awaits"), "warning");
+
+			// SAFETY: the fake context provides every field the doctor command reads.
+			await manual.pi.commands.get("antigravity-acp")!.handler("doctor", manual.ctx as never);
+			expect(manual.ctx.ui.notify.mock.calls.at(-1)?.[0]).toContain("pending=1.5.3");
+		} finally {
+			Object.defineProperty(process, "platform", { value: platform });
+			Object.defineProperty(process, "arch", { value: arch });
+		}
 	});
 });
 

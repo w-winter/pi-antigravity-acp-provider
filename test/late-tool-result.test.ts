@@ -2,6 +2,7 @@ import type { Context, Model, ToolResultMessage } from "@earendil-works/pi-ai";
 import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
+import { testHistory } from "./helpers/native-history.js";
 
 import { AntigravityAcpConnection } from "../src/acp/connection.js";
 import { AntigravityRuntime, PERMISSION_RESULT_KIND } from "../src/runtime.js";
@@ -26,6 +27,7 @@ describe("Pi results arriving after the ACP prompt ended", () => {
 		const originalEnded = new Promise<void>((resolve) => { ended = resolve; });
 		const controller = new AbortController();
 		let prompts = 0;
+		const history = testHistory();
 		const runtime = new AntigravityRuntime((options) => {
 			const connection = new AntigravityAcpConnection({
 				...options, command: process.execPath, args: [fixture, scenario],
@@ -49,7 +51,7 @@ describe("Pi results arriving after the ACP prompt ended", () => {
 				}
 			};
 			return connection;
-		});
+		}, "yolo", history);
 		try {
 			const context: Context = {
 				messages: [{ role: "user", content: `use ${request}`, timestamp: 1 }],
@@ -74,11 +76,16 @@ describe("Pi results arriving after the ACP prompt ended", () => {
 				...context, messages: [...context.messages, first, ...results],
 			}, { ...options, signal: controller.signal }).stream.result();
 			expect(recovered.stopReason).toBe(cancel ? "aborted" : "stop");
-			if (!cancel) {
-				const text = recovered.content.filter((b) => b.type === "text").map((b) => b.text).join("");
-				for (let index = 0; index < results.length; index++) expect(text).toContain(`REJECT_LATE_${index}`);
-				expect(recovered.content.some((b) => b.type === "toolCall")).toBe(false);
+			// Real late results become structured history in a rebuilt conversation; the dead prompt is never revived.
+			const imported = history.native.materialized.at(-1)?.records ?? [];
+			const kinds = imported.map((record) => record.kind);
+			expect(kinds).toEqual(request === "permission"
+				? ["user", "assistant", "note"]
+				: ["user", "assistant", ...results.map(() => "result")]);
+			for (let index = 0; index < results.length; index++) {
+				expect(JSON.stringify(imported.slice(2)[index])).toContain(`REJECT_LATE_${index}`);
 			}
+			if (!cancel) expect(recovered.content.some((b) => b.type === "toolCall")).toBe(false);
 			expect(prompts).toBe(2);
 			const snapshot = await runtime.snapshot();
 			expect(snapshot.processes[0]).toMatchObject({ waitingForTools: 0, waitingForPermission: false });

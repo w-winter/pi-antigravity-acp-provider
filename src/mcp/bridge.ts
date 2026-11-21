@@ -16,6 +16,8 @@ import { PACKAGE_VERSION, PERMISSION_TOOL_NAME } from "../constants.js";
 import { projectToolSchema } from "./schema.js";
 
 const BODY_LIMIT = 1024 * 1024;
+/** MCP server name Antigravity sees; its model-facing tool names are `mcp_<server>_<tool>`. */
+export const PI_MCP_SERVER_NAME = "pi-bridge";
 const DEFAULT_PROGRESS_KEEPALIVE_MS = 15_000;
 
 interface BridgeTool {
@@ -111,7 +113,7 @@ export class PiMcpBridge {
 		if (!this.url) throw new AntigravityAcpError("spawn", "MCP bridge is not listening");
 		return {
 			type: "http",
-			name: "pi-bridge",
+			name: PI_MCP_SERVER_NAME,
 			url: this.url,
 			headers: [{ name: "Authorization", value: `Bearer ${this.token}` }],
 		};
@@ -202,12 +204,17 @@ export class PiMcpBridge {
 	}
 }
 
+/** The MCP tool name the bridge exposes for a Pi tool. */
+export function mcpToolName(piName: string): string {
+	return `pi_${piName}`.replace(/[^a-zA-Z0-9_-]/gu, "_").slice(0, 64);
+}
+
 function projectTools(tools: readonly Tool[], omissions: ToolOmission[]): BridgeTool[] {
 	const output: BridgeTool[] = [];
 	const names = new Set<string>();
 	for (const tool of tools) {
 		if (tool.name === PERMISSION_TOOL_NAME) continue;
-		const mcpName = `pi_${tool.name}`.replace(/[^a-zA-Z0-9_-]/gu, "_").slice(0, 64);
+		const mcpName = mcpToolName(tool.name);
 		if (!mcpName || names.has(mcpName)) {
 			omissions.push({ name: tool.name, reason: "duplicate or invalid projected name" });
 			continue;

@@ -1,6 +1,6 @@
 # Runtime updates
 
-The provider installs Google Antigravity ACP separately from the npm package. Managed installations default to automatic runtime updates and check at most once every 24 hours when Antigravity is first used. External executables selected through `AGY_ACP_BIN`, `~/.local/bin`, or `PATH` are never replaced.
+The provider installs Google Antigravity ACP separately from the npm package. Managed installations default to automatic updates. Background checks reuse signed catalog and registry metadata for 24 hours. External executables selected through `AGY_ACP_BIN`, `~/.local/bin`, or `PATH` are never replaced.
 
 ## Trust model
 
@@ -26,15 +26,19 @@ This follows the important installation properties used by T3 Code's open-source
 /antigravity-acp update
 ```
 
-- `automatic` installs the newest signed release before opening the next managed ACP process.
-- `notify` checks and reports an available signed release without installing it.
-- `manual` performs no background update check; `/antigravity-acp update` forces one.
+- `automatic` installs the newest eligible signed release before opening the next managed ACP process.
+- `notify` reports eligible updates without installing them.
+- `manual` leaves installation of updates to `/antigravity-acp update`.
 
-If the registry is unavailable, a working managed runtime remains usable. A first installation requires the official registry to be reachable; later checks may use cached registry metadata and the bundled or cached signed manifest. If the official registry is newer than the signed catalog, both automatic setup and explicit updates can install the latest approved release instead. Explicit updates report the pending upstream version through the progress callback. Signature, archive hash/size, extraction, and ACP identity checks remain mandatory; the unapproved release is never downloaded or executed. An already newer managed runtime is retained, never downgraded.
+On platforms with a runtime qualified for native history, managed installations require the signed release's version, platform, and archive SHA-256 to match a build tested with the native conversation store. Setup and explicit updates use the newest qualified release. When a newer signed release awaits qualification, Pi shows a notice once per version in every update mode, and `/antigravity-acp doctor` lists the pending version.
+
+If no signed build qualifies, setup and updates report the blocker. The updater leaves a newer installed runtime in place, but setup refuses to start it if it's unqualified.
+
+If the registry is unavailable, an eligible installed runtime remains usable. A first installation requires access to the official registry, but later checks may use cached registry metadata and the bundled or cached signed manifest. When the registry is newer than the signed catalog, setup and explicit updates can install the eligible signed release. Explicit updates report the newer registry version.
 
 ## Programmatic bootstrap during catalog lag
 
-`checkAntigravityAcpUpdate(true)` reports `latestVersion` (upstream), `approvedVersion` (the selected signed release), and `approvalPending` (upstream is newer than the signed catalog). `approvalPending` is advisory: it does not mean that `approvedVersion` cannot be installed. Bootstrap adapters should not abort solely because it is true, even when no managed runtime exists.
+`checkAntigravityAcpUpdate(true)` reports `latestVersion` (upstream), `approvedVersion` (the eligible signed release), and `approvalPending` (upstream is newer than the signed catalog). It also reports `pendingVersion` when a newer signed build awaits native-history qualification. Bootstrap code can install `approvedVersion` even when `approvalPending` is true or `pendingVersion` is set.
 
 ```typescript
 const status = await checkAntigravityAcpUpdate(true);
@@ -44,7 +48,7 @@ if (status.managed && status.updateAvailable) {
 }
 ```
 
-For setup rather than an explicit forced update, `ensureAntigravityAcpReady(onProgress)` also supports this signed-release fallback. External runtimes remain owned by their own installer.
+Use `ensureAntigravityAcpReady(onProgress)` to prepare the runtime without forcing an update check. When automatic setup detects a newer signed release awaiting qualification, it returns `ready-with-pending-release` with the running and pending versions.
 
 ## Publishing new runtime metadata
 

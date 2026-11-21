@@ -22,6 +22,9 @@ let permissionPromptId;
 let hangingPromptId;
 let bridgePromptId;
 let mcpServer;
+// Each ACP session has its own identity, as in agy; tests that inspect conversation files can opt into a fixed one.
+let currentSessionId;
+const historyProbe = [];
 // Set while the resource-exhausted scenario waits for the client to answer its permission request.
 let resumeAfterPermission;
 // Set while a bridge call and a permission request from the same inference are both outstanding.
@@ -61,7 +64,7 @@ for await (const line of rl) {
 			jsonrpc: "2.0",
 			method: "session/update",
 			params: {
-				sessionId: "fake-session",
+				sessionId: currentSessionId,
 				update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Decision: ${decision}` } },
 			},
 		});
@@ -145,7 +148,8 @@ for await (const line of rl) {
 		// agy writes a conversation store per new session; opt-in, and only under an explicit GEMINI_HOME.
 		const conversations = process.env.FAKE_AGENT_CONVERSATIONS && process.env.GEMINI_HOME?.trim()
 			? path.join(process.env.GEMINI_HOME, "antigravity-acp", "conversations") : undefined;
-		const sessionId = conversations && process.env.FAKE_AGENT_CONVERSATIONS === "uuid" ? randomUUID() : "fake-session";
+		const sessionId = conversations && process.env.FAKE_AGENT_CONVERSATIONS !== "uuid" ? "fake-session" : randomUUID();
+		currentSessionId = sessionId;
 		if (conversations) {
 			fs.mkdirSync(conversations, { recursive: true });
 			for (const suffix of [".db", ".db-shm", ".db-wal"]) fs.writeFileSync(path.join(conversations, sessionId + suffix), "");
@@ -176,6 +180,7 @@ for await (const line of rl) {
 			},
 		});
 	} else if (method === "session/resume" || method === "session/load") {
+		currentSessionId = params.sessionId;
 		send({
 			jsonrpc: "2.0",
 			id,
@@ -232,7 +237,7 @@ for await (const line of rl) {
 		// Handoffs carry the original request explicitly, but tell the agent not
 		// to repeat completed actions. Model that instruction rather than treating
 		// scenario keywords in the replayed request as a fresh tool invocation.
-		const continuing = params.prompt.some((block) => block.type === "text" && block.text.includes("Continue the current Pi user request"));
+		const continuing = params.prompt.some((block) => block.type === "text" && block.text.includes("Continue from the selected Pi history"));
 		if (continuing && scenario?.startsWith("late-")) {
 			const results = params.prompt.filter((block) => block.type === "resource").map((block) => block.resource.text).join("\n");
 			send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: params.sessionId,
@@ -266,6 +271,15 @@ for await (const line of rl) {
 			continue;
 		}
 		const notify = (update) => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: params.sessionId, update } });
+		if (scenario === "history-probe") {
+			historyProbe.push(text);
+			fs.appendFileSync(process.env.FAKE_AGENT_LOG_FILE, JSON.stringify({ method: "test/model_request", history: historyProbe }) + "\n");
+			const reply = "REPLY_TO_" + text.toUpperCase();
+			historyProbe.push(reply);
+			notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } });
+			send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+			continue;
+		}
 		// agy reports the context size after each inference; setup sends used: 0.
 		const usageUpdate = (used) => notify({ sessionUpdate: "usage_update", used, size: 1048576 });
 		if (text === "emit tool activity") {

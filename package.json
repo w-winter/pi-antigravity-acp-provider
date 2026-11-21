@@ -50,6 +50,7 @@
     "test:real-cli": "npm run test:real-acp",
     "test:live": "PI_ANTIGRAVITY_ACP_LIVE=1 vitest run test/live-authenticated.test.ts",
     "test:qualify": "PI_ANTIGRAVITY_ACP_QUALIFY=1 vitest run test/live-qualification.test.ts",
+    "test:native-history": "PI_ANTIGRAVITY_NATIVE_QUALIFY=1 vitest run test/native-history-qualification.test.ts",
     "check": "npm run typecheck && npm test",
     "pack:check": "npm pack --dry-run",
     "test:packed": "node scripts/packed-install-smoke.mjs",
@@ -79,8 +80,10 @@
     "@types/proper-lockfile": "4.1.4",
     "@types/unzipper": "0.10.11",
     "esbuild": "0.28.2",
+    "protobufjs": "7.6.6",
     "typebox": "1.4.7",
     "typescript": "7.0.2",
-    "vitest": "5.1.0"
+    "vitest": "5.1.0",
+    "ws": "8.22.0"
   }
 }

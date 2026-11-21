@@ -5,9 +5,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
+import { testHistory } from "./helpers/native-history.js";
 
 import { AntigravityAcpConnection } from "../src/acp/connection.js";
-import { AcpSessionStore } from "../src/acp/session-store.js";
 import {
 	AntigravityRuntime,
 	PERMISSION_RESULT_KIND,
@@ -32,9 +32,11 @@ describe("AntigravityRuntime", () => {
 	it("discovers and runs models on a config-options-only ACP server", async () => {
 		const runtime = new AntigravityRuntime(
 			(options) => new AntigravityAcpConnection({ ...options, command: process.execPath, args: [fakeAgent, "config-options"] }),
+			"yolo",
+			testHistory(),
 		);
 		try {
-			expect(await runtime.discoverModels("test-key")).toEqual([
+			expect(await runtime.account.discoverModels("test-key")).toEqual([
 				{ modelId: "auto", name: "Auto" }, { modelId: "gemini-test", name: "Gemini Test" },
 			]);
 			const first = runtime.stream(model, { messages: [{ role: "user", content: "hello", timestamp: 1 }] }, { apiKey: "test-key", sessionId: "modern-session" });
@@ -51,9 +53,11 @@ describe("AntigravityRuntime", () => {
 	it("recognizes Gemini CLI's advertised Google login method", async () => {
 		const runtime = new AntigravityRuntime(
 			(options) => new AntigravityAcpConnection({ ...options, command: process.execPath, args: [fakeAgent] }),
+			"yolo",
+			testHistory(),
 		);
 		try {
-			await expect(runtime.loginGoogle()).resolves.toBeUndefined();
+			await expect(runtime.account.loginGoogle()).resolves.toBeUndefined();
 		} finally {
 			await runtime.close();
 		}
@@ -69,10 +73,12 @@ describe("AntigravityRuntime", () => {
 					command: process.execPath,
 					args: [fakeAgent, "headless-auth"],
 				}),
+			"yolo",
+			testHistory(),
 		);
 		let shownUrl: string | undefined;
 		try {
-			await runtime.loginGoogle(undefined, undefined, {
+			await runtime.account.loginGoogle(undefined, undefined, {
 				showAuthorizationUrl(url) {
 					shownUrl = url;
 				},
@@ -98,10 +104,12 @@ describe("AntigravityRuntime", () => {
 		process.env.PI_ANTIGRAVITY_ACP_OAUTH_MODE = "manual";
 		const runtime = new AntigravityRuntime(
 			(options) => new AntigravityAcpConnection({ ...options, command: process.execPath, args: [fakeAgent] }),
+			"yolo",
+			testHistory(),
 		);
 		const progress: string[] = [];
 		try {
-			await runtime.loginGoogle(undefined, (message) => progress.push(message), {
+			await runtime.account.loginGoogle(undefined, (message) => progress.push(message), {
 				showAuthorizationUrl() {
 					throw new Error("cached authentication unexpectedly showed a URL");
 				},
@@ -120,6 +128,8 @@ describe("AntigravityRuntime", () => {
 	it("maps a complete ACP turn into balanced Pi events", async () => {
 		const runtime = new AntigravityRuntime(
 			(options) => new AntigravityAcpConnection({ ...options, command: process.execPath, args: [fakeAgent] }),
+			"yolo",
+			testHistory(),
 		);
 		try {
 			const context: Context = {
@@ -177,7 +187,7 @@ describe("AntigravityRuntime", () => {
 
 	it("restores a persisted ACP session across runtime restarts", async () => {
 		const directory = fs.mkdtempSync(path.join(os.tmpdir(), "antigravity-runtime-session-"));
-		const store = new AcpSessionStore(path.join(directory, "sessions.json"));
+		const store = testHistory();
 		const factory = (options: ConstructorParameters<typeof AntigravityAcpConnection>[0]) =>
 			new AntigravityAcpConnection({ ...options, command: process.execPath, args: [fakeAgent] });
 		const firstRuntime = new AntigravityRuntime(factory, "yolo", store);
@@ -219,6 +229,8 @@ describe("AntigravityRuntime", () => {
 	it("recreates the ACP session when the owned Pi prefix changes", async () => {
 		const runtime = new AntigravityRuntime(
 			(options) => new AntigravityAcpConnection({ ...options, command: process.execPath, args: [fakeAgent] }),
+			"yolo",
+			testHistory(),
 		);
 		try {
 			const first = runtime.stream(
@@ -233,7 +245,7 @@ describe("AntigravityRuntime", () => {
 				model,
 				{
 					messages: [
-						{ role: "user", content: "changed", timestamp: 1 },
+						{ role: "user", content: "edited", timestamp: 1 },
 						{ role: "user", content: "continue", timestamp: 2 },
 					],
 				},
@@ -250,6 +262,8 @@ describe("AntigravityRuntime", () => {
 	it("recreates a warm session when transcript instructions change", async () => {
 		const runtime = new AntigravityRuntime(
 			(options) => new AntigravityAcpConnection({ ...options, command: process.execPath, args: [fakeAgent] }),
+			"yolo",
+			testHistory(),
 		);
 		const firstContext = normalizeContext({
 			systemPrompt: "Original instructions",
@@ -278,6 +292,8 @@ describe("AntigravityRuntime", () => {
 	it("parks a permission request and resumes it from a Pi tool result", async () => {
 		const runtime = new AntigravityRuntime(
 			(options) => new AntigravityAcpConnection({ ...options, command: process.execPath, args: [fakeAgent] }),
+			"yolo",
+			testHistory(),
 		);
 		try {
 			const firstContext: Context = {
@@ -346,6 +362,8 @@ describe("AntigravityRuntime", () => {
 	it("round-trips an MCP call through a genuine Pi tool call", async () => {
 		const runtime = new AntigravityRuntime(
 			(options) => new AntigravityAcpConnection({ ...options, command: process.execPath, args: [fakeAgent] }),
+			"yolo",
+			testHistory(),
 		);
 		try {
 			const tools = [
@@ -396,6 +414,8 @@ describe("AntigravityRuntime", () => {
 	it.each(["parallel", "parallel reversed"])("batches %s MCP calls into one Pi tool turn", async (scenario) => {
 		const runtime = new AntigravityRuntime(
 			(options) => new AntigravityAcpConnection({ ...options, command: process.execPath, args: [fakeAgent] }),
+			"yolo",
+			testHistory(),
 		);
 		try {
 			const tools = [
@@ -443,6 +463,8 @@ describe("AntigravityRuntime", () => {
 	it("honors cancellation on an MCP continuation stream", async () => {
 		const runtime = new AntigravityRuntime(
 			(options) => new AntigravityAcpConnection({ ...options, command: process.execPath, args: [fakeAgent] }),
+			"yolo",
+			testHistory(),
 		);
 		try {
 			const tools = [
@@ -501,7 +523,7 @@ describe("AntigravityRuntime", () => {
 			const prompt = connection.prompt.bind(connection);
 			connection.prompt = (...args) => { promptStarted(); return prompt(...args); };
 			return connection;
-		});
+		}, "yolo", testHistory());
 		try {
 			const controller = new AbortController();
 			const writer = runtime.stream(

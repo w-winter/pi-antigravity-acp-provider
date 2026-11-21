@@ -6,9 +6,12 @@ import { Type } from "typebox";
 
 import { inspectAntigravityAuth } from "../src/acp/antigravity.js";
 import { describeCredentialStorage } from "../src/acp/credential-storage.js";
+import type { HistoryEventStatus } from "../src/acp/history-events.js";
 import { errorMessage } from "../src/acp/errors.js";
 import { resolveAntigravityAcpEntry } from "../src/acp/process.js";
 import {
+	activeNativeContract,
+	checkAntigravityAcpSessionUpdate,
 	checkAntigravityAcpUpdate,
 	inspectRuntimeSetup,
 	updateAntigravityAcpRuntime,
@@ -37,6 +40,7 @@ import {
 	type AntigravityConnectionFactory,
 	type PermissionToolResult,
 } from "../src/runtime.js";
+import type { RuntimeHistory } from "../src/history-sync.js";
 import { acquireSharedRuntime, releaseSharedRuntime } from "../src/shared-runtime.js";
 import { runSetupWizard } from "../src/wizard.js";
 
@@ -52,8 +56,12 @@ export default function antigravityAcpExtension(pi: ExtensionAPI): void {
 	registerAntigravityAcp(pi);
 }
 
-export function registerAntigravityAcp(pi: ExtensionAPI, connectionFactory?: AntigravityConnectionFactory): void {
-	const shared = acquireSharedRuntime(connectionFactory);
+export function registerAntigravityAcp(
+	pi: ExtensionAPI,
+	connectionFactory?: AntigravityConnectionFactory,
+	history?: RuntimeHistory,
+): void {
+	const shared = acquireSharedRuntime(connectionFactory, history);
 	const { runtime, provider } = shared;
 	pi.registerProvider(provider);
 
@@ -62,7 +70,7 @@ export function registerAntigravityAcp(pi: ExtensionAPI, connectionFactory?: Ant
 		const reply = (data as { reply?: unknown } | undefined)?.reply;
 		if (typeof reply !== "function" || claimedQuotaRequests.has(data as object)) return;
 		claimedQuotaRequests.add(data as object);
-		void runtime.quota(undefined).then(
+		void runtime.account.quota(undefined).then(
 			(quota) => ({ ok: true as const, quota }),
 			(error: unknown) => ({ ok: false as const, error: errorMessage(error) }),
 		).then((result) => {
@@ -150,13 +158,13 @@ export function registerAntigravityAcp(pi: ExtensionAPI, connectionFactory?: Ant
 			if (command === "logout" || command === "account" || command === "switch-account") {
 				await runtime.logout();
 				ctx.ui.notify(
-					"Local Antigravity credentials and saved ACP sessions were cleared. Run /logout for the old Pi marker, then /login to choose the next account.",
+					"Local Antigravity credentials and saved conversation records were cleared; Antigravity's conversation files remain on disk. Run /logout for the old Pi marker, then /login to choose the next account.",
 					"info",
 				);
 				return;
 			}
 			if (command === "quota") {
-				const quota = await runtime.quota(undefined).then(
+				const quota = await runtime.account.quota(undefined).then(
 					formatQuota,
 					(error: unknown) => `Antigravity quota: unavailable (${errorMessage(error)})`,
 				);
@@ -238,12 +246,15 @@ export function registerAntigravityAcp(pi: ExtensionAPI, connectionFactory?: Ant
 			const snapshot = await runtime.snapshot(verbose);
 			const auth = inspectAntigravityAuth();
 			const setup = inspectRuntimeSetup();
+			const nativeContract = activeNativeContract();
 			const update = await checkAntigravityAcpUpdate().catch(() => undefined);
 			ctx.ui.notify(
 				[
 					`Antigravity ACP provider ${PACKAGE_VERSION}`,
-					`Runtime: installed=${setup.installedVersion ?? "external/unknown"} approved=${update?.approvedVersion ?? setup.approvedVersion} registry=${update?.latestVersion ?? "unavailable"} updates=${setup.updateMode}; ACP SDK ${ACP_SDK_VERSION}, protocol ${ACP_PROTOCOL_VERSION}`,
+					`Runtime: installed=${setup.installedVersion ?? "external/unknown"} approved=${update?.approvedVersion ?? setup.approvedVersion} registry=${update?.latestVersion ?? "unavailable"}${update?.pendingVersion ? ` pending=${update.pendingVersion}` : ""} updates=${setup.updateMode}; ACP SDK ${ACP_SDK_VERSION}, protocol ${ACP_PROTOCOL_VERSION}`,
 					`Antigravity server: ${entry}`,
+					`History reconstruction: ${nativeContract.kind === "qualified" ? `qualified (${nativeContract.runtime.contractId})` : `unavailable (${nativeContract.reason})`}`,
+					formatHistoryEvents(snapshot.historyEvents),
 					`Authentication: ${auth.status}${auth.authType ? ` (${auth.authType})` : ""}`,
 					`Credential storage (preflight): ${describeCredentialStorage()}`,
 					`Requested permission mode: ${permissionModeLabel(snapshot.permissionMode)}`,
@@ -267,9 +278,13 @@ export function registerAntigravityAcp(pi: ExtensionAPI, connectionFactory?: Ant
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
-		if (loadConfig().runtimeUpdates !== "notify") return;
+		const mode = loadConfig().runtimeUpdates;
 		try {
-			const update = await checkAntigravityAcpUpdate();
+			const status = await checkAntigravityAcpSessionUpdate(mode, shared.announcedReleases);
+			if (!status) return;
+			if (status.pendingNotice) ctx.ui.notify(status.pendingNotice, "warning");
+			if (mode !== "notify") return;
+			const { update } = status;
 			if (update.approvalPending) {
 				ctx.ui.notify(
 					`Antigravity ACP ${update.latestVersion} is published but is still awaiting a signed runtime manifest.`,
@@ -288,11 +303,38 @@ export function registerAntigravityAcp(pi: ExtensionAPI, connectionFactory?: Ant
 		}
 	});
 
+	pi.on("session_start", (event, ctx) => {
+		const manager = ctx.sessionManager;
+		const inMemoryParent = event.reason === "fork" ? shared.forkSources.get(manager) : undefined;
+		shared.forkSources.delete(manager);
+		runtime.registerPiSession({
+			piSessionId: manager.getSessionId(),
+			sessionFile: manager.getSessionFile(),
+			cwd: ctx.cwd,
+			parentSessionFile: manager.getHeader()?.parentSession,
+			parentPiSessionId: inMemoryParent,
+			notify: (message, level) => ctx.ui.notify(message, level),
+		});
+	});
+
+	// Selecting another tree point or compacting changes the history a parked prompt answered.
+	pi.on("session_tree", (_event, ctx) => runtime.retirePiSelection(ctx.sessionManager.getSessionId()));
+	pi.on("session_compact", (_event, ctx) => runtime.retirePiSelection(ctx.sessionManager.getSessionId()));
+
 	pi.on("session_shutdown", async (event, ctx) => {
+		// Capture identity before awaiting: an in-memory fork reuses this manager for the child.
+		const manager = ctx.sessionManager;
+		const piSessionId = manager.getSessionId();
+		if (event.reason === "fork") shared.forkSources.set(manager, piSessionId);
 		unsubscribeQuota();
-		await runtime.closeSession(ctx.sessionManager.getSessionId());
+		await runtime.closePiSession(piSessionId);
 		await releaseSharedRuntime(shared, event.reason);
 	});
+}
+
+function formatHistoryEvents(status: HistoryEventStatus): string {
+	const latest = status.latest ? `${status.latest.stage} (${status.latest.level}) at ${status.latest.at}` : "none this process";
+	return `History events: latest=${latest}${status.writeError ? `; event log write failed: ${status.writeError}` : ""}`;
 }
 
 function formatMetrics(metrics: {

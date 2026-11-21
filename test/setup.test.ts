@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { readBundledRuntimeManifest, latestManifestRelease } from "../src/acp/runtime-manifest.js";
 import {
+	activeNativeContract,
 	adoptLegacyCurrentRelease,
 	ensureAntigravityAcpReady,
 	isExpectedRuntimeIdentity,
@@ -23,12 +24,16 @@ afterEach(() => {
 });
 
 describe("external runtime ownership", () => {
-	it("refuses explicit updates before any network request", async () => {
+	it("leaves external runtimes unqualified and never replaces them", async () => {
 		const binary = path.join(temporaryDirectory(), "external-agent");
 		fs.writeFileSync(binary, "external", { mode: 0o755 });
 		vi.stubEnv("AGY_ACP_BIN", binary);
+		vi.stubEnv("GEMINI_HOME", temporaryDirectory());
 		const fetchMock = vi.fn();
 		vi.stubGlobal("fetch", fetchMock);
+
+		expect(activeNativeContract()).toEqual({ kind: "unqualified", reason: "External runtime selected via AGY_ACP_BIN" });
+		await expect(ensureAntigravityAcpReady()).resolves.toEqual({ kind: "ready" });
 		await expect(updateAntigravityAcpRuntime()).rejects.toThrow("externally managed");
 		expect(fetchMock).not.toHaveBeenCalled();
 		expect(fs.readFileSync(binary, "utf8")).toBe("external");

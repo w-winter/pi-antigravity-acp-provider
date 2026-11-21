@@ -1,88 +1,205 @@
 import fs from "node:fs";
 import path from "node:path";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
+
 import { resolvePiAgentDir } from "../config.js";
+import { AntigravityAcpError, errorMessage } from "./errors.js";
+import type { NativeBoundary } from "./native-history.js";
 import { withStoreLock } from "./store-lock.js";
 
-export interface SavedSessionRecord {
-	piSessionId: string;
-	acpSessionId: string;
+/** Who may write a native generation. Only the same owner resumes a generation writably. */
+export type HistoryOwner =
+	| { kind: "pi-file"; piSessionId: string; sessionFile: string; cwd: string }
+	| { kind: "pi-memory"; piSessionId: string; cwd: string }
+	| { kind: "api"; sessionId: string; cwd: string };
+
+/** One native Antigravity conversation this provider created or adopted. */
+export interface GenerationRecord {
+	nativeSessionId: string;
+	owner: HistoryOwner;
+	/** Storage contract the generation was written under. */
+	contractId: string;
+	/** The generation and receipt its copied native prefix came from, if any. */
+	source: { nativeSessionId: string; receiptCount: number } | null;
 	acpModelId: string;
-	cwd: string;
-	messageCount: number;
-	historyFingerprint: string;
-	expectedAssistantFingerprint?: string;
 	lastActive: number;
 }
 
-export function resolveSessionStorePath(): string {
-	return path.join(resolvePiAgentDir(), "antigravity-acp-provider", "sessions.json");
+/** Verified correspondence between a Pi history prefix and a native history boundary. */
+export interface HistoryReceipt {
+	/** Number of Pi conversation messages the native history holds. */
+	count: number;
+	/** `HistoryClaims.digest(count)` of that Pi history. */
+	digest: string;
+	/** Digest of the Pi instructions most recently sent into this native history, or null if none were. */
+	instructions: string | null;
+	boundary: NativeBoundary;
+	at: number;
 }
 
-const MAX_RECORDS = 256;
-const MAX_AGE_MS = 30 * 24 * 60 * 60_000;
+interface CatalogFile {
+	version: 2;
+	generations: GenerationRecord[];
+}
 
-export class AcpSessionStore {
-	constructor(private readonly file = resolveSessionStorePath()) {}
+const CATALOG_VERSION = 2;
 
-	get(piSessionId: string): SavedSessionRecord | undefined {
-		return this.read()
-			.filter((record) => Date.now() - record.lastActive <= MAX_AGE_MS)
-			.find((record) => record.piSessionId === piSessionId);
+export function resolveProviderConfigRoot(): string {
+	return path.join(resolvePiAgentDir(), "antigravity-acp-provider");
+}
+
+export function sameOwner(left: HistoryOwner, right: HistoryOwner): boolean {
+	switch (left.kind) {
+		case "pi-file":
+			return right.kind === "pi-file" && right.sessionFile === left.sessionFile;
+		case "pi-memory":
+			return right.kind === "pi-memory" && right.piSessionId === left.piSessionId;
+		case "api":
+			return right.kind === "api" && right.sessionId === left.sessionId && right.cwd === left.cwd;
+	}
+}
+
+/** Pi session ID an owner carries, if it is a Pi session. */
+export function ownerPiSessionId(owner: HistoryOwner): string | undefined {
+	return owner.kind === "api" ? undefined : owner.piSessionId;
+}
+
+/**
+ * Catalogue of native generations (`native-sessions.json`) plus one
+ * append-only receipt log per generation. The catalogue is rewritten under a
+ * short cross-process lock; only a generation's writer-claim holder appends
+ * its receipts.
+ */
+export class NativeSessionCatalog {
+	readonly file: string;
+	private readonly receiptsDirectory: string;
+
+	constructor(root = resolveProviderConfigRoot()) {
+		this.file = path.join(root, "native-sessions.json");
+		this.receiptsDirectory = path.join(root, "native-history");
 	}
 
-	save(record: SavedSessionRecord): void {
+	generations(): GenerationRecord[] {
+		return this.read().generations;
+	}
+
+	publish(record: GenerationRecord): void {
 		withStoreLock(this.file, () => {
-			const records = this.read().filter((candidate) => candidate.piSessionId !== record.piSessionId);
-			records.push(record);
-			records.sort((left, right) => right.lastActive - left.lastActive);
-			this.write(records.slice(0, MAX_RECORDS));
+			const catalog = this.read();
+			const generations = catalog.generations.filter((candidate) => candidate.nativeSessionId !== record.nativeSessionId);
+			generations.push(record);
+			this.write({ version: CATALOG_VERSION, generations });
 		});
 	}
 
-	remove(piSessionId: string): void {
-		withStoreLock(this.file, () => this.write(this.read().filter((record) => record.piSessionId !== piSessionId)));
+	touch(nativeSessionId: string, acpModelId: string): void {
+		withStoreLock(this.file, () => {
+			const catalog = this.read();
+			const generations = catalog.generations.map((record) => record.nativeSessionId === nativeSessionId
+				? { ...record, acpModelId, lastActive: Date.now() }
+				: record);
+			this.write({ version: CATALOG_VERSION, generations });
+		});
 	}
 
+	remove(nativeSessionId: string): void {
+		withStoreLock(this.file, () => {
+			const catalog = this.read();
+			this.write({ version: CATALOG_VERSION, generations: catalog.generations.filter((record) => record.nativeSessionId !== nativeSessionId) });
+		});
+	}
+
+	/** Forgets every generation without deleting native conversations or receipts. */
 	clear(): void {
-		withStoreLock(this.file, () => fs.rmSync(this.file, { force: true }));
+		withStoreLock(this.file, () => this.write({ version: CATALOG_VERSION, generations: [] }));
 	}
 
-	private read(): SavedSessionRecord[] {
+	appendReceipt(nativeSessionId: string, receipt: HistoryReceipt): void {
+		fs.mkdirSync(this.receiptsDirectory, { recursive: true, mode: 0o700 });
 		try {
-			const parsed = JSON.parse(fs.readFileSync(this.file, "utf8")) as unknown;
-			if (!Array.isArray(parsed)) return [];
-			return parsed.filter(validRecord);
-		} catch {
-			return [];
+			fs.appendFileSync(this.receiptFile(nativeSessionId), `${JSON.stringify(receipt)}\n`, { mode: 0o600 });
+		} catch (error) {
+			throw new AntigravityAcpError("history_io", `Could not record native history receipt: ${errorMessage(error)}`, { cause: error });
 		}
 	}
 
-	private write(records: SavedSessionRecord[]): void {
-		if (records.length === 0) {
-			fs.rmSync(this.file, { force: true });
-			return;
-		}
+	receipts(nativeSessionId: string): HistoryReceipt[] {
+		// A generation's receipt log starts with its first receipt, and receipts are never deleted.
+		const file = this.receiptFile(nativeSessionId);
+		if (!fs.existsSync(file)) return [];
+		const text = readText(file, "Could not read native history receipts");
+		const lines = text.split("\n");
+		// A crash can leave one unterminated final line; every complete line must be valid.
+		const complete = lines.slice(0, -1);
+		return complete.map((line) => {
+			const receipt = parseRecord(line, `Malformed native history receipt for ${nativeSessionId}`);
+			if (!Value.Check(RECEIPT, receipt)) throw new AntigravityAcpError("history_io", `Malformed native history receipt for ${nativeSessionId}`);
+			return receipt;
+		});
+	}
+
+	private receiptFile(nativeSessionId: string): string {
+		// The identity names a file, so it must be a plain identifier that cannot leave this directory.
+		if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(nativeSessionId)) throw new AntigravityAcpError("history_io", "Invalid native session identity");
+		return path.join(this.receiptsDirectory, `${nativeSessionId}.jsonl`);
+	}
+
+	private read(): CatalogFile {
+		// The catalogue is created by its first write and only ever replaced, never deleted.
+		if (!fs.existsSync(this.file)) return { version: CATALOG_VERSION, generations: [] };
+		const text = readText(this.file, `Could not read ${this.file}`);
+		const parsed = parseRecord(text, `Unrecognized native session catalogue at ${this.file}`);
+		if (!Value.Check(CATALOG, parsed)) throw new AntigravityAcpError("history_io", `Unrecognized native session catalogue at ${this.file}`);
+		return parsed;
+	}
+
+	private write(catalog: CatalogFile): void {
 		fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
 		const temporary = `${this.file}.${process.pid}.tmp`;
-		fs.writeFileSync(temporary, `${JSON.stringify(records, null, 2)}\n`, { mode: 0o600 });
+		fs.writeFileSync(temporary, `${JSON.stringify(catalog, null, 2)}\n`, { mode: 0o600 });
 		fs.renameSync(temporary, this.file);
 	}
 }
 
-function validRecord(value: unknown): value is SavedSessionRecord {
-	if (!value || typeof value !== "object") return false;
-	const record = value as Partial<SavedSessionRecord>;
-	return (
-		typeof record.piSessionId === "string" &&
-		typeof record.acpSessionId === "string" &&
-		typeof record.acpModelId === "string" &&
-		typeof record.cwd === "string" &&
-		Number.isSafeInteger(record.messageCount) &&
-		(record.messageCount ?? -1) >= 0 &&
-		typeof record.historyFingerprint === "string" &&
-		(record.expectedAssistantFingerprint === undefined ||
-			typeof record.expectedAssistantFingerprint === "string") &&
-		typeof record.lastActive === "number" &&
-		Number.isFinite(record.lastActive)
-	);
+const COUNT = Type.Integer({ minimum: 0 });
+const OWNER = Type.Union([
+	Type.Object({ kind: Type.Literal("pi-file"), piSessionId: Type.String(), sessionFile: Type.String(), cwd: Type.String() }),
+	Type.Object({ kind: Type.Literal("pi-memory"), piSessionId: Type.String(), cwd: Type.String() }),
+	Type.Object({ kind: Type.Literal("api"), sessionId: Type.String(), cwd: Type.String() }),
+]);
+const GENERATION = Type.Object({
+	nativeSessionId: Type.String(),
+	owner: OWNER,
+	contractId: Type.String(),
+	source: Type.Union([Type.Object({ nativeSessionId: Type.String(), receiptCount: COUNT }), Type.Null()]),
+	acpModelId: Type.String(),
+	lastActive: Type.Number(),
+});
+const CATALOG = Type.Object({ version: Type.Literal(CATALOG_VERSION), generations: Type.Array(GENERATION) });
+const RECEIPT = Type.Object({
+	count: COUNT,
+	digest: Type.String(),
+	instructions: Type.Union([Type.String(), Type.Null()]),
+	boundary: Type.Object({ steps: COUNT, generators: COUNT, executors: COUNT }),
+	at: Type.Number(),
+});
+
+function readText(file: string, message: string): string {
+	try {
+		return fs.readFileSync(file, "utf8");
+	} catch (error) {
+		if (error instanceof Error && "code" in error) throw new AntigravityAcpError("history_io", `${message}: ${errorMessage(error)}`, { cause: error });
+		throw error;
+	}
+}
+
+/** Parses JSON for schema validation; text that is not JSON fails with `message`. */
+function parseRecord(text: string, message: string): object | string | number | boolean | null {
+	try {
+		return JSON.parse(text);
+	} catch (error) {
+		if (error instanceof SyntaxError) throw new AntigravityAcpError("history_io", `${message}: ${error.message}`, { cause: error });
+		throw error;
+	}
 }

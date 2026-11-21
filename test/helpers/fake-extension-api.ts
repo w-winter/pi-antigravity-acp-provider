@@ -67,15 +67,29 @@ export function createFakeExtensionApi(registry: FakeProviderRegistry): FakeExte
 export interface FakeContext {
 	cwd: string;
 	hasUI: true;
-	sessionManager: { getSessionId(): string };
+	sessionManager: {
+		getSessionId(): string;
+		getSessionFile(): string | undefined;
+		getHeader(): { parentSession?: string } | null;
+	};
 	ui: { select: ReturnType<typeof vi.fn>; notify: ReturnType<typeof vi.fn> };
 }
 
-export function createFakeContext(options: { sessionId: string; cwd?: string; selectAnswer?: (labels: string[]) => string | undefined }): FakeContext {
+export function createFakeContext(options: {
+	sessionId: string;
+	cwd?: string;
+	sessionFile?: string;
+	parentSessionFile?: string;
+	selectAnswer?: (labels: string[]) => string | undefined;
+}): FakeContext {
 	return {
 		cwd: options.cwd ?? process.cwd(),
 		hasUI: true,
-		sessionManager: { getSessionId: () => options.sessionId },
+		sessionManager: {
+			getSessionId: () => options.sessionId,
+			getSessionFile: () => options.sessionFile,
+			getHeader: () => (options.parentSessionFile ? { parentSession: options.parentSessionFile } : null),
+		},
 		ui: {
 			select: vi.fn(async (_title: string, labels: string[]) => options.selectAnswer?.(labels)),
 			notify: vi.fn(),
