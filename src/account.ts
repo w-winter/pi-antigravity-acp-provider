@@ -8,6 +8,7 @@ import {
 import type { AntigravityAcpConnection, AntigravityConnectionOptions } from "./acp/connection.js";
 import { abortError, AntigravityAcpError, errorMessage } from "./acp/errors.js";
 import { HeadlessOAuthRelay, shouldUseHeadlessOAuth } from "./acp/headless-oauth.js";
+import { ACCOUNT_SESSION_OPTIONS } from "./acp/native-tools.js";
 import { sessionModels, type AcpModelInfo } from "./acp/session-state.js";
 import { ensureAntigravityAcpReady } from "./acp/setup.js";
 import { parseUsageQuota, type AntigravityQuotaSnapshot } from "./acp/usage-quota.js";
@@ -56,7 +57,7 @@ export class AntigravityAccount {
 			this.host.assertEpoch(epoch);
 			await authenticateForCredential(connection, initialize, apiKey, signal);
 			this.host.assertEpoch(epoch);
-			const session = await connection.newSession(cwd, signal);
+			const session = await connection.newSession(cwd, signal, [], ACCOUNT_SESSION_OPTIONS);
 			this.host.assertEpoch(epoch);
 			return sessionModels(session)?.availableModels ?? [];
 		} finally {
@@ -119,7 +120,7 @@ export class AntigravityAccount {
 			this.host.assertEpoch(epoch);
 			await authenticateForCredential(connection, initialize, apiKey);
 			this.host.assertEpoch(epoch);
-			sessionId = (await connection.newSession(cwd)).sessionId;
+			sessionId = (await connection.newSession(cwd, undefined, [], ACCOUNT_SESSION_OPTIONS)).sessionId;
 			this.host.assertEpoch(epoch);
 			// agy answers a bare "/usage" text block itself: no model turn, no quota spent.
 			await connection.prompt({ sessionId, prompt: [{ type: "text", text: "/usage" }] });
@@ -164,7 +165,7 @@ export class AntigravityAccount {
 			if (relay && manualInteraction) await relayManualLogin(relay, manualInteraction, authentication, signal, onProgress);
 			await authentication;
 			this.host.assertEpoch(epoch);
-			await connection.newSession(cwd, signal);
+			await connection.newSession(cwd, signal, [], ACCOUNT_SESSION_OPTIONS);
 			this.host.assertEpoch(epoch);
 		} finally {
 			relay?.dispose();
@@ -188,7 +189,7 @@ export class AntigravityAccount {
 			this.host.assertEpoch(epoch);
 			await authenticateForCredential(connection, initialize, apiKey, signal);
 			this.host.assertEpoch(epoch);
-			await connection.newSession(cwd, signal);
+			await connection.newSession(cwd, signal, [], ACCOUNT_SESSION_OPTIONS);
 			this.host.assertEpoch(epoch);
 		} finally {
 			await connection.close();

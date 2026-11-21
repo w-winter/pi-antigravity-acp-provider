@@ -171,6 +171,15 @@ describe("permission policy and lifecycle", () => {
 });
 
 describe("Antigravity built-in tools", () => {
+	it("opens account sessions without built-in tools, which would write files into the project", async () => {
+		const { runtime, entries } = setup();
+		await runtime.account.quota(undefined);
+		await runtime.account.discoverModels(undefined);
+		const sessions = entries().filter((entry) => entry.method === "session/new");
+		expect(sessions).toHaveLength(2);
+		for (const session of sessions) expect(session.meta).toEqual({ antigravity: { enabledTools: [] } });
+	});
+
 	it("applies config.json to the next session: none disables them with a prompt note, all clears the saved filter", async () => {
 		const { root, runtime, entries, connections } = setup();
 		const agentDir = path.join(root, "agent");

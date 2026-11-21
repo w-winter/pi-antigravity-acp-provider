@@ -20,8 +20,16 @@ export const NATIVE_TOOLS_DISABLED_NOTE =
 export type AntigravitySessionOptions =
 	/** Every built-in tool; also clears a filter an earlier session saved. */
 	| { disabledTools: [] }
+	/** No built-in tools, for sessions that run no model turn. */
+	| { enabledTools: [] }
 	/** No built-in tools. Pi's MCP tools load with their schemas, since the model cannot read Antigravity's schema files without view_file. */
 	| { enabledTools: []; eagerMcpServers: [string]; systemPrompt: { append: string } };
+
+/**
+ * For model discovery, quota and login checks. With its built-in tools enabled, Antigravity writes
+ * `skills/system/run-workflow/SKILL.md` into the session's working directory, which is the user's project.
+ */
+export const ACCOUNT_SESSION_OPTIONS: AntigravitySessionOptions = { enabledTools: [] };
 
 export function antigravitySessionOptions(mode: NativeToolsMode): AntigravitySessionOptions {
 	switch (mode) {

@@ -178,7 +178,7 @@ export class AntigravityAcpConnection {
 		);
 	}
 
-	/** `options` configures a conversation that runs model turns; short-lived probe sessions omit it. */
+	/** Without `options`, Antigravity applies its defaults, including every built-in tool. */
 	async newSession(
 		cwd: string,
 		signal?: AbortSignal,
