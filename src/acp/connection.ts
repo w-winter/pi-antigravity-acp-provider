@@ -6,17 +6,21 @@ import {
 	RequestError,
 	type AuthenticateRequest,
 	type InitializeResponse,
+	type LoadSessionRequest,
 	type McpServer,
+	type NewSessionRequest,
 	type PromptRequest,
 	type PromptResponse,
 	type RequestPermissionRequest,
 	type RequestPermissionResponse,
+	type ResumeSessionRequest,
 	type SessionNotification,
 } from "@agentclientprotocol/sdk/unstable";
 
 import { PACKAGE_VERSION } from "../constants.js";
 import { boundedNdjsonStream } from "./bounded-stream.js";
 import { abortError, AntigravityAcpError, redact } from "./errors.js";
+import type { AntigravitySessionOptions } from "./native-tools.js";
 import { AntigravityProcess, type AntigravityProcessOptions } from "./process.js";
 import { PromptWatchdog } from "./prompt-watchdog.js";
 import { ResourceExhaustionTracker } from "./quota.js";
@@ -174,15 +178,19 @@ export class AntigravityAcpConnection {
 		);
 	}
 
+	/** `options` configures a conversation that runs model turns; short-lived probe sessions omit it. */
 	async newSession(
 		cwd: string,
 		signal?: AbortSignal,
 		mcpServers: McpServer[] = [],
+		options?: AntigravitySessionOptions,
 	): Promise<AcpNewSessionResponse> {
 		await this.initialize();
+		const request: NewSessionRequest = { cwd, mcpServers };
+		addSessionOptions(request, options);
 		const response = await this.withAbort(
 			this.withDeadline(
-				this.connection.agent.request(methods.agent.session.new, { cwd, mcpServers }),
+				this.connection.agent.request(methods.agent.session.new, request),
 				this.operationTimeoutMs,
 				"session/new",
 			),
@@ -199,13 +207,16 @@ export class AntigravityAcpConnection {
 	async loadSession(
 		sessionId: string,
 		cwd: string,
-		mcpServers: McpServer[] = [],
+		mcpServers: McpServer[],
+		options: AntigravitySessionOptions,
 		signal?: AbortSignal,
 	): Promise<SessionState> {
 		await this.initialize();
+		const request: LoadSessionRequest = { sessionId, cwd, mcpServers };
+		addSessionOptions(request, options);
 		const response = await this.withAbort(
 			this.withDeadline(
-				this.connection.agent.request(methods.agent.session.load, { sessionId, cwd, mcpServers }),
+				this.connection.agent.request(methods.agent.session.load, request),
 				this.operationTimeoutMs,
 				"session/load",
 			),
@@ -217,13 +228,16 @@ export class AntigravityAcpConnection {
 	async resumeSession(
 		sessionId: string,
 		cwd: string,
-		mcpServers: McpServer[] = [],
+		mcpServers: McpServer[],
+		options: AntigravitySessionOptions,
 		signal?: AbortSignal,
 	): Promise<SessionState> {
 		await this.initialize();
+		const request: ResumeSessionRequest = { sessionId, cwd, mcpServers };
+		addSessionOptions(request, options);
 		const response = await this.withAbort(
 			this.withDeadline(
-				this.connection.agent.request(methods.agent.session.resume, { sessionId, cwd, mcpServers }),
+				this.connection.agent.request(methods.agent.session.resume, request),
 				this.operationTimeoutMs,
 				"session/resume",
 			),
@@ -495,4 +509,9 @@ function structuredErrorDetail(data: unknown): string | undefined {
 	if (!data || typeof data !== "object") return undefined;
 	const detail = (data as { details?: unknown }).details;
 	return typeof detail === "string" && detail.trim() ? redact(detail.trim()) : undefined;
+}
+
+/** Sends the options as `_meta.antigravity`; a request without options carries no `_meta`. */
+function addSessionOptions(request: NewSessionRequest | LoadSessionRequest | ResumeSessionRequest, options: AntigravitySessionOptions | undefined): void {
+	if (options) request._meta = { antigravity: options };
 }

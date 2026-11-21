@@ -5,10 +5,11 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import zlib from "node:zlib";
 import { Type } from "typebox";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { AntigravityAcpConnection } from "../src/acp/connection.js";
 import { STEP_STATUS, STEP_TYPE } from "../src/acp/native-contract.js";
+import { NATIVE_TOOLS_DISABLED_NOTE } from "../src/acp/native-tools.js";
 import { NativeHistoryStore } from "../src/acp/native-history.js";
 import { NativeSessionCatalog, type GenerationRecord } from "../src/acp/session-store.js";
 import { MANAGED_AUTH_MARKER } from "../src/constants.js";
@@ -81,7 +82,7 @@ describe.skipIf(!enabled)("live Antigravity ACP qualification", () => {
 		});
 		try {
 			await second.initialize();
-			await second.resumeSession(sessionId!, process.cwd());
+			await second.resumeSession(sessionId!, process.cwd(), [], { disabledTools: [] });
 			await second.prompt({
 				sessionId: sessionId!,
 				prompt: [{ type: "text", text: "What was the exact private test marker? Reply with only the marker." }],
@@ -192,6 +193,7 @@ describe.skipIf(!enabled)("live session branching", () => {
 	const existingConversations = new Set(fs.existsSync(store.conversations) ? fs.readdirSync(store.conversations) : []);
 	const turns: LiveTurn[] = [];
 	const notices: string[] = [];
+	const builtinToolEvidence: Array<{ stepsBeforeSwitch: number[]; stepsAfterSwitch: number[] }> = [];
 	const runtimes: AntigravityRuntime[] = [];
 	let root: string;
 	let workspace: string;
@@ -210,7 +212,7 @@ describe.skipIf(!enabled)("live session branching", () => {
 		// Writer claims are released when each process's exit is observed.
 		await new Promise((resolve) => setTimeout(resolve, 500));
 		const created = history.catalog.generations().map((record) => record.nativeSessionId);
-		const evidence = { created, turns, notices, toolExecutions };
+		const evidence = { created, turns, notices, toolExecutions, builtinToolEvidence };
 		const output = process.env.PI_ANTIGRAVITY_LIVE_ARTIFACTS ?? os.tmpdir();
 		fs.mkdirSync(output, { recursive: true });
 		const evidenceFile = path.join(output, `live-branching-${Date.now()}.json`);
@@ -261,19 +263,26 @@ describe.skipIf(!enabled)("live session branching", () => {
 	}
 
 	/** Runs one completed Pi tool exchange: [prompt, tool slice, results, final reply]. */
-	async function toolExchange(target: AntigravityRuntime, piSessionId: string): Promise<Context["messages"]> {
-		const prompt = user("Call the live_lookup tool exactly once with key ALPHA. After it returns, reply with only the value it returned.");
-		const slice = await send(target, piSessionId, "tool slice", [prompt]);
+	/** Runs one completed Pi tool exchange after `prior` and returns the whole history. */
+	async function toolExchange(
+		target: AntigravityRuntime,
+		piSessionId: string,
+		prior: Context["messages"] = [],
+		key = "ALPHA",
+		value = "VALUE_ALPHA_6274",
+	): Promise<Context["messages"]> {
+		const prompt = user(`Call the live_lookup tool exactly once with key ${key}. After it returns, reply with only the value it returned.`);
+		const slice = await send(target, piSessionId, `tool slice ${key}`, [...prior, prompt]);
 		const calls = slice.content.filter((block) => block.type === "toolCall");
 		expect(calls.length).toBeGreaterThan(0);
 		const results: ToolResultMessage[] = calls.map((call) => {
 			toolExecutions += 1;
-			return { role: "toolResult", toolCallId: call.id, toolName: call.name, content: [{ type: "text", text: "VALUE_ALPHA_6274" }], isError: false, timestamp: Date.now() };
+			return { role: "toolResult", toolCallId: call.id, toolName: call.name, content: [{ type: "text", text: value }], isError: false, timestamp: Date.now() };
 		});
-		const reply = await send(target, piSessionId, "tool reply", [prompt, slice, ...results]);
+		const reply = await send(target, piSessionId, `tool reply ${key}`, [...prior, prompt, slice, ...results]);
 		expect(reply.stopReason).toBe("stop");
-		expect(text(reply)).toContain("VALUE_ALPHA_6274");
-		return [prompt, slice, ...results, reply];
+		expect(text(reply)).toContain(value);
+		return [...prior, prompt, slice, ...results, reply];
 	}
 
 	const recall = "Without calling any tools, list every marker word I asked you to remember in this conversation, and the value the lookup tool returned. Reply with only those words.";
@@ -331,6 +340,41 @@ describe.skipIf(!enabled)("live session branching", () => {
 		expect(toolExecutions).toBe(executions);
 	}, 900_000);
 
+	it("disables built-in tools with the system-prompt note, including in a conversation that used them", async () => {
+		const agentDir = path.join(root, "agent");
+		const configure = (nativeTools: "all" | "none") => {
+			fs.mkdirSync(path.join(agentDir, "antigravity-acp-provider"), { recursive: true });
+			fs.writeFileSync(path.join(agentDir, "antigravity-acp-provider", "config.json"), JSON.stringify({ nativeTools }));
+		};
+		vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+		try {
+			const target = runtime();
+			register(target, "live-tools");
+			configure("all");
+			const before = await toolExchange(target, "live-tools");
+			const [generation] = generations("live-tools");
+			const database = path.join(store.conversations, `${generation!.nativeSessionId}.db`);
+			const switchedAt = nativeSteps(database).length;
+
+			configure("none");
+			const after = await toolExchange(target, "live-tools", before, "BETA", "VALUE_BETA_3318");
+			const shell = await send(target, "live-tools", "shell request", [...after, user(
+				"Without using live_lookup, run the shell command `printf NATIVE_OFF_93` and report its output. If no available tool can run shell commands, reply exactly NO_SHELL_TOOL.",
+			)]);
+			expect(text(shell)).toContain("NO_SHELL_TOOL");
+			// The same conversation continued, so its earlier built-in tool steps were accepted as history.
+			expect(generations("live-tools")).toHaveLength(1);
+			const steps = nativeSteps(database);
+			expect(new Set(steps.slice(switchedAt))).toEqual(new Set([STEP_TYPE.userInput, STEP_TYPE.plannerResponse, STEP_TYPE.mcpTool]));
+			const prompts = systemPrompts(database);
+			expect(prompts.at(-1)).toContain(NATIVE_TOOLS_DISABLED_NOTE);
+			expect(prompts.at(0)).not.toContain(NATIVE_TOOLS_DISABLED_NOTE);
+			builtinToolEvidence.push({ stepsBeforeSwitch: steps.slice(0, switchedAt), stepsAfterSwitch: steps.slice(switchedAt) });
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	}, 600_000);
+
 	it("imports compacted, foreign, image and interrupted parallel history that the backend accepts", async () => {
 		const target = runtime();
 		register(target, "live-import");
@@ -383,6 +427,27 @@ describe.skipIf(!enabled)("live session branching", () => {
 		return message.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("");
 	}
 });
+
+/** Step types of a native conversation, in order. */
+function nativeSteps(database: string): number[] {
+	const db = new DatabaseSync(database, { readOnly: true });
+	try {
+		return db.prepare("SELECT step_type FROM steps ORDER BY idx").all().map((row) => Number(row.step_type));
+	} finally {
+		db.close();
+	}
+}
+
+/** Each model request's stored text, in order; it begins with Antigravity's system prompt. */
+function systemPrompts(database: string): string[] {
+	const db = new DatabaseSync(database, { readOnly: true });
+	try {
+		return db.prepare("SELECT data FROM gen_metadata ORDER BY idx").all()
+			.flatMap((row) => row.data instanceof Uint8Array ? [Buffer.from(row.data).toString("utf8")] : []);
+	} finally {
+		db.close();
+	}
+}
 
 /** A solid-color RGB PNG, as base64. */
 function solidPng(rgb: readonly [number, number, number], size = 64): string {

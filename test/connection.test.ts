@@ -165,10 +165,10 @@ describe("AntigravityAcpConnection", () => {
 			]);
 			await connection.setModel(session.sessionId, "gemini-test");
 			await connection.setMode(session.sessionId, "yolo");
-			const resumed = await connection.resumeSession(session.sessionId, process.cwd());
+			const resumed = await connection.resumeSession(session.sessionId, process.cwd(), [], { disabledTools: [] });
 			expect(sessionModels(resumed)?.currentModelId).toBe("gemini-test");
 			expect(sessionModes(resumed)?.currentModeId).toBe("yolo");
-			const loaded = await connection.loadSession(session.sessionId, process.cwd());
+			const loaded = await connection.loadSession(session.sessionId, process.cwd(), [], { disabledTools: [] });
 			expect(sessionModels(loaded)?.currentModelId).toBe("gemini-test");
 		} finally {
 			await connection.close();
@@ -213,7 +213,7 @@ describe("AntigravityAcpConnection", () => {
 		try {
 			const session = await connection.newSession(process.cwd());
 			await connection.setModel(session.sessionId, "gemini-test-high");
-			const resumed = await connection.resumeSession(session.sessionId, process.cwd());
+			const resumed = await connection.resumeSession(session.sessionId, process.cwd(), [], { disabledTools: [] });
 			expect(sessionModels(resumed)?.currentModelId).toBe("gemini-test-high");
 		} finally {
 			await connection.close();

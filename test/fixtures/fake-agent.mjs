@@ -49,8 +49,14 @@ for await (const line of rl) {
 		continue;
 	}
 	const { id, method, params } = message;
-	if (process.env.FAKE_AGENT_LOG_FILE && method) fs.appendFileSync(process.env.FAKE_AGENT_LOG_FILE,
-		JSON.stringify({ method, ...(method === "initialize" ? { params } : {}), ...(method === "session/prompt" ? { prompt: params.prompt, mode } : {}), ...(method === "session/set_mode" ? { modeId: params.modeId } : {}) }) + "\n");
+	if (process.env.FAKE_AGENT_LOG_FILE && method) {
+		const entry = { method };
+		if (method === "initialize") entry.params = params;
+		if (method === "session/prompt") Object.assign(entry, { prompt: params.prompt, mode });
+		if (method === "session/set_mode") entry.modeId = params.modeId;
+		if (["session/new", "session/load", "session/resume"].includes(method)) entry.meta = params._meta;
+		fs.appendFileSync(process.env.FAKE_AGENT_LOG_FILE, JSON.stringify(entry) + "\n");
+	}
 	if (id === "mixed-permission" && method === undefined) {
 		resolveMixedPermission?.(message.result?.outcome?.optionId ?? message.result?.outcome?.outcome ?? "cancelled");
 		resolveMixedPermission = undefined;

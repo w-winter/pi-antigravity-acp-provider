@@ -5,11 +5,14 @@ import path from "node:path";
 export type PermissionMode = "default" | "auto_edit" | "yolo";
 export type RuntimeUpdateMode = "automatic" | "notify" | "manual";
 export type ToolActivityMode = "off" | "compact" | "full";
+/** Antigravity's built-in tools: every one, or none. */
+export type NativeToolsMode = "all" | "none";
 
 export interface AntigravityAcpConfig {
 	permissions: PermissionMode;
 	runtimeUpdates: RuntimeUpdateMode;
 	toolActivity: ToolActivityMode;
+	nativeTools: NativeToolsMode;
 }
 
 export function resolvePiAgentDir(): string {
@@ -50,16 +53,18 @@ export function loadConfig(file = resolveConfigPath()): AntigravityAcpConfig {
 			permissions?: unknown;
 			runtimeUpdates?: unknown;
 			toolActivity?: unknown;
+			nativeTools?: unknown;
 		};
 		return {
 			permissions: isPermissionMode(parsed.permissions) ? parsed.permissions : "yolo",
 			runtimeUpdates: isRuntimeUpdateMode(parsed.runtimeUpdates) ? parsed.runtimeUpdates : "automatic",
 			toolActivity: isToolActivityMode(parsed.toolActivity) ? parsed.toolActivity : "compact",
+			nativeTools: parsed.nativeTools === "none" ? "none" : "all",
 		};
 	} catch {
 		// Missing or malformed configuration uses the documented defaults.
 	}
-	return { permissions: "yolo", runtimeUpdates: "automatic", toolActivity: "compact" };
+	return { permissions: "yolo", runtimeUpdates: "automatic", toolActivity: "compact", nativeTools: "all" };
 }
 
 export function savePermissionMode(mode: PermissionMode, file = resolveConfigPath()): void {

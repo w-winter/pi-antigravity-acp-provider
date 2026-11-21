@@ -21,9 +21,10 @@ import { sessionModels, sessionModes, type AcpNewSessionResponse, type SessionSt
 import { DEFAULT_BINDING_IDLE_MS, DEFAULT_MAX_BINDINGS } from "./constants.js";
 export { MANAGED_AUTH_MARKER, PERMISSION_RESULT_KIND, PERMISSION_TOOL_NAME } from "./constants.js";
 import { mapSessionUpdate } from "./acp/events.js";
+import { antigravitySessionOptions } from "./acp/native-tools.js";
 import { ensureAntigravityAcpReady } from "./acp/setup.js";
 import { piToolFingerprint, type PiMcpBridge, type ToolOmission } from "./mcp/bridge.js";
-import type { PermissionMode, ToolActivityMode } from "./config.js";
+import { loadConfig, type NativeToolsMode, type PermissionMode, type ToolActivityMode } from "./config.js";
 import {
 	conversationMessages,
 	HistoryClaims,
@@ -111,6 +112,7 @@ export type AntigravityConnectionFactory = (options: AntigravityConnectionOption
 interface BindingRequest {
 	key: string;
 	acpModelId: string;
+	nativeTools: NativeToolsMode;
 	apiKey: string | undefined;
 	writer: PiEventWriter;
 	tools: NonNullable<Context["tools"]>;
@@ -374,6 +376,8 @@ export class AntigravityRuntime {
 			this.assertSessionEpoch(key, epoch, sessionEpoch);
 			const tools = context.tools ?? [];
 			const acpModelId = resolveAcpModelId(model, options.reasoning);
+			// Read per request, so an edit to config.json applies to the next prompt.
+			const nativeTools = loadConfig().nativeTools;
 
 			// Permission and Pi tool results resume the still-running ACP prompt rather than
 			// starting a second Antigravity turn, but only for the exact history that prompt received.
@@ -394,7 +398,7 @@ export class AntigravityRuntime {
 				const input = partitionRequest(conversation);
 				const claims = new HistoryClaims(conversation);
 				const instructions = instructionsDigest(context);
-				binding = await this.bindingFor(key, persistent, acpModelId, options, writer, tools, input.prior, claims, instructions);
+				binding = await this.bindingFor(key, persistent, acpModelId, nativeTools, options, writer, tools, input.prior, claims, instructions);
 				this.assertSessionEpoch(key, epoch, sessionEpoch);
 				binding.writer = writer;
 				if (binding.modelId !== acpModelId) {
@@ -575,6 +579,7 @@ export class AntigravityRuntime {
 		key: string,
 		persistent: boolean,
 		acpModelId: string,
+		nativeTools: NativeToolsMode,
 		options: SimpleStreamOptions,
 		writer: PiEventWriter,
 		tools: NonNullable<Context["tools"]>,
@@ -589,6 +594,7 @@ export class AntigravityRuntime {
 			if (
 				!isConnectionDead(existing.connection) &&
 				existing.mode === this.permissionMode && this.confirmedMode(existing) === this.permissionMode &&
+				existing.nativeTools === nativeTools &&
 				existing.toolFingerprint === piToolFingerprint(tools) &&
 				!existing.generation.dirty &&
 				tip.count === priorCount && tip.digest === claims.digest(priorCount) &&
@@ -602,7 +608,7 @@ export class AntigravityRuntime {
 		const cwd = process.cwd();
 		const owner: HistoryOwner = persistent ? this.sync.ownerFor(options.sessionId!, cwd) : { kind: "api", sessionId: key, cwd };
 		const plan = await this.sync.plan({ owner, persistent, prior, claims, instructions, acpModelId });
-		return this.createBinding({ key, acpModelId, apiKey: options.apiKey, writer, tools, owner, persistent, plan, signal: options.signal });
+		return this.createBinding({ key, acpModelId, nativeTools, apiKey: options.apiKey, writer, tools, owner, persistent, plan, signal: options.signal });
 	}
 
 	/** Cancels a parked prompt whose callbacks can no longer be delivered; its native records are never reused as-is. */
@@ -698,15 +704,16 @@ export class AntigravityRuntime {
 		mcpServers: McpServer[],
 	): Promise<OpenedGeneration> {
 		const { plan, owner, persistent, signal } = request;
+		const options = antigravitySessionOptions(request.nativeTools);
 		if (plan.kind !== "new") {
-			const restored = await restoreSession(connection, initialize, plan.record.nativeSessionId, owner.cwd, mcpServers, signal);
+			const restored = await restoreSession(connection, initialize, plan.record.nativeSessionId, owner.cwd, mcpServers, options, signal);
 			return {
 				session: { sessionId: plan.record.nativeSessionId, ...restored },
 				generation: { record: plan.record, claim: plan.claim, tip: plan.tip, dirty: false, persistent },
 			};
 		}
 		const native = this.sync.history.native;
-		const session = await connection.newSession(owner.cwd, signal, mcpServers);
+		const session = await connection.newSession(owner.cwd, signal, mcpServers, options);
 		const claim = native.acquire(session.sessionId);
 		if (!claim) throw new AntigravityAcpError("history_conflict", "Antigravity returned a conversation another writer has claimed");
 		const record = {
@@ -747,6 +754,7 @@ export class AntigravityRuntime {
 			initialize: ready.initialize,
 			session,
 			mode: ready.mode,
+			nativeTools: request.nativeTools,
 			modelId: acpModelId,
 			generation: { ...generation, record: { ...generation.record, acpModelId } },
 			turn: undefined,

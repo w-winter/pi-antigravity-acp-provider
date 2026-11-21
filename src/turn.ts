@@ -11,8 +11,9 @@ import { Value } from "typebox/value";
 
 import type { AntigravityAcpConnection } from "./acp/connection.js";
 import { AntigravityAcpError } from "./acp/errors.js";
+import type { AntigravitySessionOptions } from "./acp/native-tools.js";
 import type { AcpNewSessionResponse, SessionState } from "./acp/session-state.js";
-import type { PermissionMode } from "./config.js";
+import type { NativeToolsMode, PermissionMode } from "./config.js";
 import { PERMISSION_RESULT_KIND, PERMISSION_TOOL_NAME } from "./constants.js";
 import type { ContinuationVerdict, GenerationState, TurnLedger } from "./history-sync.js";
 import { PiMcpBridge, planToolProjection, type PiToolInvocation, type ToolOmission } from "./mcp/bridge.js";
@@ -48,6 +49,8 @@ export interface Binding {
 	initialize: InitializeResponse;
 	session: AcpNewSessionResponse;
 	mode: PermissionMode;
+	/** Antigravity built-in tools this conversation was opened with. */
+	nativeTools: NativeToolsMode;
 	modelId: string;
 	/** The native conversation this process writes and the Pi history it verifiably holds. */
 	generation: GenerationState;
@@ -297,18 +300,19 @@ export async function restoreSession(
 	sessionId: string,
 	cwd: string,
 	mcpServers: McpServer[],
+	options: AntigravitySessionOptions,
 	signal: AbortSignal | undefined,
 ): Promise<SessionState> {
 	const capabilities = initialize.agentCapabilities;
 	if (capabilities?.sessionCapabilities?.resume) {
 		try {
-			return await connection.resumeSession(sessionId, cwd, mcpServers, signal);
+			return await connection.resumeSession(sessionId, cwd, mcpServers, options, signal);
 		} catch (error) {
 			// Some Antigravity builds advertise the draft resume method before implementing it.
 			if (capabilities.loadSession !== true) throw error;
 		}
 	}
-	if (capabilities?.loadSession === true) return connection.loadSession(sessionId, cwd, mcpServers, signal);
+	if (capabilities?.loadSession === true) return connection.loadSession(sessionId, cwd, mcpServers, options, signal);
 	throw new AntigravityAcpError("history_unsupported", "This Antigravity ACP runtime advertises no way to restore a conversation");
 }
 

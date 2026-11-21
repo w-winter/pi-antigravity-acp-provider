@@ -15,7 +15,8 @@ import { AntigravityRuntime, PERMISSION_TOOL_NAME, PERMISSION_RESULT_KIND } from
 import type { PermissionMode } from "../src/config.js";
 import type { AntigravityQuotaSnapshot } from "../src/acp/usage-quota.js";
 import type { PiEventWriter } from "../src/stream/pi-events.js";
-import { piToolFingerprint, PiMcpBridge } from "../src/mcp/bridge.js";
+import { piToolFingerprint, PI_MCP_SERVER_NAME, PiMcpBridge } from "../src/mcp/bridge.js";
+import { NATIVE_TOOLS_DISABLED_NOTE } from "../src/acp/native-tools.js";
 import { awaitContinuation, requestPermission, requestPiTool } from "../src/turn.js";
 
 const fakeAgent = fileURLToPath(new URL("./fixtures/fake-agent.mjs", import.meta.url));
@@ -50,7 +51,8 @@ function setup(
 		connections.push(connection); return connection;
 	}, mode, history, runtimeOptions);
 	runtimes.push(runtime);
-	const entries = () => fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { method: string; prompt?: unknown; mode?: string });
+	// SAFETY: every line is an entry the fake agent wrote with these fields.
+	const entries = () => fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { method: string; prompt?: unknown; mode?: string; meta?: unknown });
 	return { root, runtime, connections, entries, history };
 }
 async function drain(writer: PiEventWriter) { for await (const _event of writer.stream) void _event; return writer.message; }
@@ -165,6 +167,33 @@ describe("permission policy and lifecycle", () => {
 		expect(await discovery).toBeInstanceOf(Error);
 		expect(connections[0]?.process.alive).toBe(false);
 		expect(entries().some((entry) => entry.method === "session/new")).toBe(false);
+	});
+});
+
+describe("Antigravity built-in tools", () => {
+	it("applies config.json to the next session: none disables them with a prompt note, all clears the saved filter", async () => {
+		const { root, runtime, entries, connections } = setup();
+		const agentDir = path.join(root, "agent");
+		vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+		try {
+			const configure = (nativeTools: string) => {
+				fs.mkdirSync(path.join(agentDir, "antigravity-acp-provider"), { recursive: true });
+				fs.writeFileSync(path.join(agentDir, "antigravity-acp-provider", "config.json"), JSON.stringify({ nativeTools }));
+			};
+			const sessionRequests = () => entries().filter((entry) => ["session/new", "session/load", "session/resume"].includes(entry.method));
+			configure("none");
+			const first = await turn(runtime, [user("a")], "tools");
+			expect(sessionRequests().at(-1)).toMatchObject({ method: "session/new", meta: { antigravity: {
+				enabledTools: [], eagerMcpServers: [PI_MCP_SERVER_NAME], systemPrompt: { append: NATIVE_TOOLS_DISABLED_NOTE },
+			} } });
+
+			configure("all");
+			expect((await turn(runtime, [user("a"), first, user("b", 2)], "tools")).stopReason).toBe("stop");
+			expect(connections).toHaveLength(2);
+			expect(sessionRequests().at(-1)?.meta).toEqual({ antigravity: { disabledTools: [] } });
+		} finally {
+			vi.unstubAllEnvs();
+		}
 	});
 });
 
