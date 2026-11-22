@@ -21,16 +21,16 @@ TypeScript 7.0.2 is supported. The multiprocess session-store tests bundle the a
 
 ## Native history qualification
 
-Run the native history experiments on Apple silicon macOS with the pinned Antigravity ACP 1.5.0 executables and the matching locally extracted descriptor set. The qualification script uses `protobufjs` to inspect and encode fixture records and `ws` to connect to the native harness. Both are development dependencies.
+Run the native history experiments on Apple silicon macOS with a pinned Antigravity ACP runtime and the descriptor set extracted from the same release. The qualification script uses `protobufjs` to inspect and encode fixture records and `ws` to connect to the native harness. Both are development dependencies.
 
 ```bash
 PI_ANTIGRAVITY_NATIVE_ARTIFACTS=/absolute/path/to/an/existing/output-directory \
-PI_ANTIGRAVITY_NATIVE_BIN_DIR=/absolute/path/to/the/1.5.0/install \
-PI_ANTIGRAVITY_NATIVE_SCHEMA_DIR=/absolute/path/to/the/1.5.0/descriptor-export \
+PI_ANTIGRAVITY_NATIVE_BIN_DIR=/absolute/path/to/the/runtime/install \
+PI_ANTIGRAVITY_NATIVE_SCHEMA_DIR=/absolute/path/to/the/same/release/descriptor-export \
 npm run test:native-history
 ```
 
-Use an install directory containing both `agy_acp_server.par` and `localharness_external`. Supply a descriptor export with `source-manifest.json` and a `schemas/` directory of protobuf descriptor JSON files. The script checks both executable hashes and records the descriptor hashes in the run manifest.
+Use an install directory containing both `agy_acp_server.par` and `localharness_external`. Supply a descriptor export with `source-manifest.json` and a `schemas/` directory of protobuf descriptor JSON files. The manifest's `version` selects the release, and the script checks both executables against that release's hashes in its `pinnedBinaries` table, then records the descriptor hashes in the run manifest. Add a release to that table with the hashes of the executables extracted from Google's signed archive.
 
 Each run uses a synthetic home and workspace. The runtime sends model and tool requests to a loopback fixture and writes its state into the run directory. Check `assertions.json` for completed checks and any failure, and `model-requests.jsonl` and `tool-executions.jsonl` for the evidence. The parallel batch check compares an import already in call order with one whose results are put in call order during import.
 

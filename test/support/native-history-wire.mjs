@@ -6,10 +6,9 @@ import protobuf from "protobufjs";
 
 const { Reader, Writer } = protobuf;
 
-export function readDescriptors(directory, binaries) {
+/** Loads an extracted descriptor export and the runtime version its manifest names. */
+export function readDescriptors(directory) {
 	const manifest = JSON.parse(fs.readFileSync(path.join(directory, "source-manifest.json"), "utf8"));
-	assert.equal(manifest.version, "1.5.0");
-	assert.deepEqual(manifest.installedBinarySha256, binaries);
 	const types = new Map();
 	const schemas = [];
 	function index(messages, scope) {
@@ -27,7 +26,7 @@ export function readDescriptors(directory, binaries) {
 		index(descriptor.messageType, descriptor.package ? `.${descriptor.package}` : "");
 		schemas.push({ path: `schemas/${name}`, sha256: createHash("sha256").update(bytes).digest("hex") });
 	}
-	return { types, schemas };
+	return { version: manifest.version, types, schemas };
 }
 
 export function walkMessage(bytes, types, type, visit, scope = type) {

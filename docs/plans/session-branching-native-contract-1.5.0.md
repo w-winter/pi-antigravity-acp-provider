@@ -87,3 +87,11 @@ Cache telemetry: later turns in each conversation read 13.1k to 13.5k of about 1
 ## Harness compaction limit
 
 Antigravity's harness compacts a conversation after an inference reports more context than its compaction limit: the next step is a checkpoint (step type 23) holding Antigravity's summary. The ACP server never sets the SDK's `CompactionConfig.token_threshold`, so the harness default applies, and ACP 1.5.0 has no session option for it. Probes with synthetic imported histories on `gemini-3.8-flash-low` found no compaction at 123,174 or 148,852 tokens and compaction right after a 160,615-token inference. The evidence is `/Users/ww/antigravity-acp-context/experiments/runs/compaction-threshold-probe.jsonl`. The provider reports a 148,000-token context window so that Pi compacts before Antigravity does.
+
+## Antigravity ACP 1.5.2
+
+The same suite passed all 37 checks against 1.5.2, with the provider's unchanged field numbers, table definitions and encoder. The evidence is `/Users/ww/antigravity-acp-context/experiments/runs/native-history-1.5.2-IprGSV/`. The executables were extracted from Google's darwin-arm64 archive, whose SHA-256 `123a16d5c40a8ac99e20f01a62b68dd860fd96b1c528dfb8eaa37ca8733d4845` matches the official ACP registry entry and the provider's signed runtime catalog. Once the provider's updater had installed that release, the live branching suite passed on it, with evidence in `/Users/ww/antigravity-acp-context/experiments/runs/live-branching-1795305460490.json`.
+
+1.5.2 has its own contract, `agy-acp-1.5.2-darwin-aarch64-v1`. The suite qualified copies of conversations that 1.5.2 itself wrote. Copying a 1.5.0 conversation into 1.5.2 is untested, so after the upgrade each Pi session's first prompt imports its selected history in full.
+
+The harness compaction limit did not change. On 1.5.2, `gemini-4-neon-low` compacted right after a 159,679-token inference, against 159,674 tokens on 1.5.0, and both recorded a 256,000-token working context. A Google AI Pro account recorded the same working context for Gemini 4 Neon, Argon and Hydrogen and Gemini 3.8 Flash.

@@ -18,9 +18,16 @@ import { probeCompaction, probeInvalidCut, probeLaterCut, probeNativeParallel, p
 import { serve } from "../test/support/native-history-endpoint.mjs";
 import { probeProductionPath } from "../test/support/native-history-production.mjs";
 
-const binaries = {
-	"agy_acp_server.par": "bbb138a7ff32982e231af325e3176b252174f4c59e4fee7159c0e364ad5f9613",
-	localharness_external: "4eddc5c77a0bb275372fb548a9011a1acc70828a4a72412f2da0733c90db30fe",
+// SHA-256 of each runtime's executables, extracted from the signed darwin-arm64 archive Google publishes.
+const pinnedBinaries = {
+	"1.5.0": {
+		"agy_acp_server.par": "bbb138a7ff32982e231af325e3176b252174f4c59e4fee7159c0e364ad5f9613",
+		localharness_external: "4eddc5c77a0bb275372fb548a9011a1acc70828a4a72412f2da0733c90db30fe",
+	},
+	"1.5.2": {
+		"agy_acp_server.par": "4cea3c96875a4bb66a1c136d972b5cfdc5f7c91579ff7b9cbfc158a4358270bc",
+		localharness_external: "31ec5f444b8c849ddb14da1c0893a87dddab60f1d5e282b79db36dc41b2521ab",
+	},
 };
 const timeoutMs = 30_000;
 const toolName = "pi_probe";
@@ -63,10 +70,13 @@ function prepare() {
 	assert.equal(`${process.platform}/${process.arch}`, "darwin/arm64");
 	const output = process.env.PI_ANTIGRAVITY_NATIVE_ARTIFACTS;
 	assert(path.isAbsolute(output ?? ""), "Set PI_ANTIGRAVITY_NATIVE_ARTIFACTS to an existing absolute output directory");
-	const directory = fs.mkdtempSync(path.join(fs.realpathSync(output), "native-history-1.5.0-"));
 	const schemaRoot = process.env.PI_ANTIGRAVITY_NATIVE_SCHEMA_DIR ??
 		path.join(os.userInfo().homedir, "antigravity-acp-context/runtime/1.5.0");
-	const { types, schemas } = readDescriptors(schemaRoot, binaries);
+	// The descriptor export names the runtime version; its executables must match that version's pins.
+	const { version, types, schemas } = readDescriptors(schemaRoot);
+	const binaries = pinnedBinaries[version];
+	assert(binaries, `No pinned executables for Antigravity ACP ${String(version)}`);
+	const directory = fs.mkdtempSync(path.join(fs.realpathSync(output), `native-history-${version}-`));
 	const bin = fs.realpathSync(process.env.PI_ANTIGRAVITY_NATIVE_BIN_DIR ?? path.join(os.userInfo().homedir, ".local/opt/agy-acp/current"));
 	for (const [name, digest] of Object.entries(binaries)) {
 		assert.equal(hash(fs.readFileSync(path.join(bin, name))), digest, name);
@@ -86,7 +96,7 @@ function prepare() {
 		(deny file-write*)
 		(allow file-write* (subpath ${JSON.stringify(directory)}))
 		(allow file-write* (literal "/dev/null"))`;
-	return { directory, bin, workspace, syntheticHome, profile, types, schemas };
+	return { version, binaries, directory, bin, workspace, syntheticHome, profile, types, schemas };
 }
 
 function census(db, types, id) {
@@ -738,7 +748,7 @@ async function main() {
 	const turn = (phase, id, mode, message, compactionConfig) => directTurn(fixture, endpoint, writeEvent,
 		{ phase, id, mode, message, compactionConfig });
 	const request = (phase) => endpoint.requests.find((entry) => entry.phase === phase).contents;
-	save("manifest", { version: "1.5.0", binDirectory: fixture.bin, binaries, schemas: fixture.schemas, node: process.version, platform: process.platform, arch: process.arch, parent, child, freshImport, prefixImport });
+	save("manifest", { version: fixture.version, binDirectory: fixture.bin, binaries: fixture.binaries, schemas: fixture.schemas, node: process.version, platform: process.platform, arch: process.arch, parent, child, freshImport, prefixImport });
 	save("expected-history", { prefix: `SELECTED_PREFIX ${parent}`, toolArgument: parent, toolResult, assistant: "REPLY_CREATE" });
 	try {
 		await turn("create", parent, "CREATE_ONLY", `SELECTED_PREFIX ${parent}`);

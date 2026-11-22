@@ -4,8 +4,10 @@
  * qualification established. See docs/plans/session-branching-native-contract-1.5.0.md.
  *
  * Field numbers and enum values are independently recorded wire facts observed
- * in the 1.5.0 runtime's protobuf descriptors and its written databases. They
- * cover only the records the provider reads, rewrites or synthesizes.
+ * in the 1.5.0 runtime's protobuf descriptors and its written databases, and
+ * requalified unchanged on 1.5.2. They cover only the records the provider
+ * reads, rewrites or synthesizes. Each release has its own contract ID, so the
+ * planner never copies a conversation one release wrote into another's.
  */
 
 export interface QualifiedRuntime {
@@ -24,6 +26,12 @@ export const QUALIFIED_RUNTIMES: readonly QualifiedRuntime[] = [
 		version: "1.5.0",
 		platform: "darwin-aarch64",
 		archiveSha256: "c82ecb4ef476bfc35cbe5b2745cdddef873b99c9f5bd7fd11e5ca1fc1667a3fc",
+	},
+	{
+		contractId: "agy-acp-1.5.2-darwin-aarch64-v1",
+		version: "1.5.2",
+		platform: "darwin-aarch64",
+		archiveSha256: "123a16d5c40a8ac99e20f01a62b68dd860fd96b1c528dfb8eaa37ca8733d4845",
 	},
 ];
 

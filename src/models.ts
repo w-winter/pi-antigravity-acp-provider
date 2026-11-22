@@ -12,8 +12,9 @@ const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } as const;
 /**
  * Context reported to Pi. The models accept about 1M tokens, but Antigravity's harness replaces a
  * conversation's history with its own summary once an inference reports more context than its compaction
- * limit, which ACP cannot change. On 1.5.0 with gemini-3.8-flash it did not compact at 148,852 tokens and
- * did at 160,615. Reporting a window below that lets Pi's compaction run first.
+ * limit, which ACP cannot change. Antigravity records a 256,000-token working context for each model. With
+ * gemini-3.8-flash it did not compact at 148,852 tokens and did at 160,615; gemini-4-neon compacted at 159,674
+ * on ACP 1.5.0 and 159,679 on 1.5.2. Reporting a window below that lets Pi's compaction run first.
  */
 const CONTEXT_WINDOW = 148_000;
 type Effort = "low" | "medium" | "high" | "xhigh";
