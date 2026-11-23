@@ -2,9 +2,9 @@
 
 import { spawn } from "node:child_process";
 
-// SSL_CERT_FILE is resolved by AntigravityProcess.applyDefaultTlsEnvironment
-// before this supervisor is spawned; the supervisor passes its environment
-// through to the agent unchanged.
+import { isolatedGeminiEnvironment } from "./gemini-home.mjs";
+
+// Retain the proxy, TLS and credential environment prepared by AntigravityProcess.
 
 const forwarded = process.argv.slice(2);
 const genericCommand = forwarded[0] === "--command";
@@ -24,7 +24,7 @@ const agent = spawn(agentCommand, agentArgs, {
 	windowsHide: true,
 	// Give Antigravity and every tool it starts a group separate from the watchdog.
 	detached: process.platform !== "win32",
-	env: process.env,
+	env: isolatedGeminiEnvironment(process.env),
 });
 
 let shuttingDown = false;
