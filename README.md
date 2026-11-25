@@ -99,6 +99,8 @@ Pi 1.6.0 can synthesize a model for a CLI ID missing from its startup catalog, c
 /antigravity-acp tool-activity [off|compact|full]
 ```
 
+Type `/antigravity-acp ` to autocomplete subcommands and their options, including permission modes, tool-activity modes, update policies, and `doctor --verbose`. Completion stays under the existing command rather than adding top-level slash commands for each action.
+
 Permission, runtime-update, and tool-activity modes are saved in `$PI_CODING_AGENT_DIR/antigravity-acp-provider/config.json` (where `PI_CODING_AGENT_DIR` defaults to `~/.pi/agent`). Update checks default to `automatic`, and `toolActivity` defaults to `compact` (one line per Antigravity `tool_call` start; `off` hides them, `full` includes all updates and details). Records of the Antigravity conversations each Pi session uses are saved beside the config in `native-sessions.json`, with receipts in `native-history/` and a log of history operations in `history-events.jsonl`.
 
 `nativeTools` controls Antigravity's built-in tools, such as `run_command`, `read_file`, `edit_file`, `invoke_subagent` and `search_web`, and chooses which Antigravity agent runs:
