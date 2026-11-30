@@ -14,7 +14,7 @@ import { AntigravityAcpConnection, type AntigravityConnectionOptions } from "./a
 import { abortError, AntigravityAcpError } from "./acp/errors.js";
 import type { HistoryEventStatus } from "./acp/history-events.js";
 import type { WriterClaim } from "./acp/native-lease.js";
-import { quotaExhaustion } from "./acp/quota.js";
+import { accountExhaustedError, quotaExhaustion } from "./acp/quota.js";
 import { readCliUsage } from "./acp/usage-quota.js";
 import { NativeSessionCatalog, type HistoryOwner } from "./acp/session-store.js";
 import { sessionModels, sessionModes, type AcpNewSessionResponse, type SessionState } from "./acp/session-state.js";
@@ -465,8 +465,7 @@ export class AntigravityRuntime {
 					? quotaExhaustion(activeWriter.message.content.map((block) => block.type === "text" ? block.text : "").join(""))
 					: undefined;
 				if (quota) {
-					throw new AntigravityAcpError("quota",
-						`Antigravity quota exceeded for ${binding.modelId}.${quota.resetAt ? ` Resets at ${quota.resetAt}.` : ""}`);
+					throw accountExhaustedError(binding.modelId, quota.resetAt);
 				}
 				if (binding.contextUsed !== undefined) {
 					// Pi checks input + cacheRead for silent overflow, not totalTokens. For multiple inferences,

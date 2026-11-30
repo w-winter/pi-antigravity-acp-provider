@@ -19,14 +19,20 @@ export type AntigravityAcpErrorCode =
 	/** Reading, writing or installing native history or its records failed. */
 	| "history_io";
 
+/** Machine-readable facts about an error, published in the assistant message's `diagnostics`. */
+export type AntigravityAcpErrorDetails = Record<string, string | number>;
+
 export class AntigravityAcpError extends Error {
+	readonly details: AntigravityAcpErrorDetails | undefined;
+
 	constructor(
 		readonly code: AntigravityAcpErrorCode,
 		message: string,
-		options?: ErrorOptions,
+		options?: ErrorOptions & { details?: AntigravityAcpErrorDetails },
 	) {
 		super(message, options);
 		this.name = "AntigravityAcpError";
+		this.details = options?.details;
 	}
 }
 

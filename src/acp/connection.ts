@@ -25,7 +25,7 @@ import type { PermissionMode } from "../config.js";
 import type { AntigravitySessionOptions } from "./native-tools.js";
 import { AntigravityProcess, type AntigravityProcessOptions, type HttpMcpServer } from "./process.js";
 import { PromptWatchdog } from "./prompt-watchdog.js";
-import { ResourceExhaustionTracker } from "./quota.js";
+import { rateLimitedError, ResourceExhaustionTracker } from "./quota.js";
 import {
 	decodeSessionState,
 	findSessionSelector,
@@ -455,7 +455,7 @@ export class AntigravityAcpConnection {
 		});
 		// agy retries a 429 without updating or answering; fail the prompt before the idle watchdog.
 		const exhaustion = new ResourceExhaustionTracker((message) => {
-			rejectStall(new AntigravityAcpError("quota", message));
+			rejectStall(rateLimitedError(message, exhaustion.retryCount, exhaustion.nextRetryDelayMs));
 			void this.close().catch(() => undefined);
 		});
 		this.watchdogs.set(request.sessionId, watchdog);

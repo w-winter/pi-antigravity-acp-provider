@@ -1,3 +1,5 @@
+import { AntigravityAcpError, type AntigravityAcpErrorDetails } from "./errors.js";
+
 const UNIT_MS: Record<string, number> = { day: 86_400_000, hour: 3_600_000, minute: 60_000, second: 1_000 };
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 // agy replies with this fixed notice, without usage, when the account's quota is exhausted.
@@ -23,6 +25,20 @@ export function quotaExhaustion(text: string, now = Date.now()): { resetAt?: str
 
 /** agy retries a model-path 429 forever, logging only to stderr: no update and no reply.
  * Tolerate this many retries per inference before failing the prompt. */
+/** The account's quota for `modelId` is used up; `resetAt` is when Antigravity said it resets. */
+export function accountExhaustedError(modelId: string, resetAt: string | undefined): AntigravityAcpError {
+	const details: AntigravityAcpErrorDetails = { reason: "account_exhausted", model: modelId };
+	if (resetAt) details.resetAt = resetAt;
+	return new AntigravityAcpError("quota", `Antigravity quota exceeded for ${modelId}.${resetAt ? ` Resets at ${resetAt}.` : ""}`, { details });
+}
+
+/** Antigravity kept retrying HTTP 429 `RESOURCE_EXHAUSTED` past the tolerated retries or delay. */
+export function rateLimitedError(message: string, retries: number, nextRetryMs: number | undefined): AntigravityAcpError {
+	const details: AntigravityAcpErrorDetails = { reason: "rate_limited", retries };
+	if (nextRetryMs !== undefined) details.nextRetryMs = Math.round(nextRetryMs);
+	return new AntigravityAcpError("quota", message, { details });
+}
+
 export const RESOURCE_EXHAUSTED_MAX_RETRIES = 2;
 /** Total retry delay agy may announce per inference before failing. */
 export const RESOURCE_EXHAUSTED_GRACE_MS = 15_000;
@@ -49,6 +65,15 @@ export class ResourceExhaustionTracker {
 	private done = false;
 
 	constructor(private readonly onExhausted: (message: string) => void) {}
+
+	get retryCount(): number {
+		return this.retries;
+	}
+
+	/** The last announced retry delay, if agy's log line could be parsed. */
+	get nextRetryDelayMs(): number | undefined {
+		return this.nextDelayMs;
+	}
 
 	noteStderrLine(line: string): void {
 		if (this.done) return;
