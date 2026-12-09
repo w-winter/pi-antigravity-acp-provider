@@ -22,7 +22,7 @@ const parentPid = process.ppid;
 const env = isolatedGeminiEnvironment(process.env);
 if (cliCommand) {
 	agentArgs.push("--gemini-dir", env.GEMINI_HOME);
-	// "all" and "blocked" keep agy's standard agent, whose quota use and prompt differ from a custom agent's.
+	// "all", "preferMcp" and "blocked" keep agy's standard agent, whose quota use and prompt differ from a custom agent's.
 	if (nativeToolsPolicy(env) === "none") agentArgs.push("--agent", "pi-client");
 	if (env.PI_ANTIGRAVITY_PERMISSION_MODE === "yolo") agentArgs.push("--dangerously-skip-permissions");
 }

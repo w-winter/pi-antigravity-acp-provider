@@ -32,14 +32,14 @@ export function isolatedGeminiEnvironment(env) {
 	if (mcpConfig) fs.writeFileSync(path.join(config, "mcp_config.json"), mcpConfig, { flag: "wx", mode: 0o600 });
 	const policy = nativeToolsPolicy(env);
 	if (policy === "none") writeClientAgent(config);
-	if (policy !== "all") writeBuiltInToolDenial(config);
+	if (policy === "blocked" || policy === "none") writeBuiltInToolDenial(config);
 	return { ...agentEnv, GEMINI_HOME: home };
 }
 
-/** "none" runs the private `pi-client` agent; "all" and "blocked" run agy's standard agent. */
+/** "none" runs the private `pi-client` agent; "all", "preferMcp" and "blocked" run agy's standard agent. */
 export function nativeToolsPolicy(env) {
 	const policy = env.PI_ANTIGRAVITY_NATIVE_TOOLS ?? "none";
-	if (policy !== "all" && policy !== "blocked" && policy !== "none") throw new Error("Invalid provider native-tools policy");
+	if (policy !== "all" && policy !== "preferMcp" && policy !== "blocked" && policy !== "none") throw new Error("Invalid provider native-tools policy");
 	return policy;
 }
 

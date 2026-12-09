@@ -9,11 +9,11 @@ export type PermissionMode = "default" | "auto_edit" | "yolo";
 export type RuntimeUpdateMode = "automatic" | "notify" | "manual";
 export type ToolActivityMode = "off" | "compact" | "full";
 /**
- * Antigravity's built-in tools. `all` and `blocked` run Antigravity's default agent; `blocked` denies every call
- * to a built-in tool. `none` runs the provider's own agent, which declares no built-in tools and leaves out
- * Antigravity's default prompt.
+ * Antigravity's built-in tools. `all`, `preferMcp` and `blocked` run Antigravity's default agent; `preferMcp` asks
+ * the model to prefer MCP tools, and `blocked` denies every call to a built-in tool. `none` runs the provider's own
+ * agent, which declares no built-in tools and leaves out Antigravity's default prompt.
  */
-const NATIVE_TOOLS_MODE = z.enum(["all", "blocked", "none"]);
+const NATIVE_TOOLS_MODE = z.enum(["all", "preferMcp", "blocked", "none"]);
 export type NativeToolsMode = z.infer<typeof NATIVE_TOOLS_MODE>;
 /** The settings object in `config.json`; each field is validated where it is read. */
 const CONFIG_FILE = z.object({ permissions: z.unknown(), runtimeUpdates: z.unknown(), toolActivity: z.unknown(), nativeTools: z.unknown() }).partial();
@@ -65,7 +65,7 @@ export function loadConfig(file = resolveConfigPath()): AntigravityAcpConfig {
 	// nativeTools decides whether Antigravity runs a custom agent, so an unknown value fails instead of picking one.
 	const nativeTools = NATIVE_TOOLS_MODE.default("all").safeParse(parsed.nativeTools);
 	if (!nativeTools.success) {
-		throw new AntigravityAcpError("invalid_input", `${file}: nativeTools must be "all", "blocked" or "none"`);
+		throw new AntigravityAcpError("invalid_input", `${file}: nativeTools must be "all", "preferMcp", "blocked" or "none"`);
 	}
 	return {
 		permissions: isPermissionMode(parsed.permissions) ? parsed.permissions : "yolo",

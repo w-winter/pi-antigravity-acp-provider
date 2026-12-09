@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
 // An agy agent without a tools list gets a reduced built-in toolset, so only "none" may select the private agent.
-it.each([["none", true], ["blocked", false], ["all", false]] as const)("selects the private agent for agy only when nativeTools is %s", async (nativeTools, selected) => {
+it.each([["none", true], ["blocked", false], ["preferMcp", false], ["all", false]] as const)("selects the private agent for agy only when nativeTools is %s", async (nativeTools, selected) => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "cli-agent-args-"));
 	const supervisor = fileURLToPath(new URL("../src/acp/supervisor.mjs", import.meta.url));
 	const agent = fileURLToPath(new URL("./fixtures/argv-agent.mjs", import.meta.url));
@@ -62,7 +62,7 @@ function privateHome(nativeTools: string, mcpConfig?: string) {
 	return { home, config, root };
 }
 
-it.each([["none", true, true], ["blocked", false, true], ["all", false, false]] as const)(
+it.each([["none", true, true], ["blocked", false, true], ["preferMcp", false, false], ["all", false, false]] as const)(
 	"gives nativeTools %s its agent and deny hook privately, keeping the user's configuration untouched",
 	(nativeTools, lean, denied) => {
 		const { home, config, root } = privateHome(nativeTools);

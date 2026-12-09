@@ -18,7 +18,7 @@ import type { PermissionMode } from "../src/config.js";
 import type { AntigravityQuotaSnapshot } from "../src/acp/usage-quota.js";
 import type { PiEventWriter } from "../src/stream/pi-events.js";
 import { piToolFingerprint, PiMcpBridge } from "../src/mcp/bridge.js";
-import { NATIVE_TOOLS_BLOCKED_NOTE } from "../src/acp/native-tools.js";
+import { NATIVE_TOOLS_BLOCKED_NOTE, NATIVE_TOOLS_PREFER_MCP_NOTE } from "../src/acp/native-tools.js";
 import { awaitContinuation, requestPermission, requestPiTool } from "../src/turn.js";
 
 const fakeAgent = fileURLToPath(new URL("./fixtures/fake-agent.mjs", import.meta.url));
@@ -187,7 +187,7 @@ describe("Antigravity built-in tools", () => {
 		for (const session of sessions) expect(session.meta).toEqual({ antigravity: {} });
 	});
 
-	it("applies config.json to the next session: blocked appends the note, none and all send no options", async () => {
+	it("applies config.json to the next session: blocked and preferMcp append their notes, none and all send no options", async () => {
 		const { root, runtime, entries, connections } = setup();
 		const agentDir = path.join(root, "agent");
 		vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
@@ -207,9 +207,15 @@ describe("Antigravity built-in tools", () => {
 			expect(sessionRequests().at(-1)?.meta).toEqual({ antigravity: {} });
 
 			configure("all");
-			expect((await turn(runtime, [user("a"), first, user("b", 2), second, user("c", 3)], "tools")).stopReason).toBe("stop");
+			const third = await turn(runtime, [user("a"), first, user("b", 2), second, user("c", 3)], "tools");
+			expect(third.stopReason).toBe("stop");
 			expect(connections).toHaveLength(3);
 			expect(sessionRequests().at(-1)?.meta).toEqual({ antigravity: {} });
+
+			configure("preferMcp");
+			expect((await turn(runtime, [user("a"), first, user("b", 2), second, user("c", 3), third, user("d", 4)], "tools")).stopReason).toBe("stop");
+			expect(connections).toHaveLength(4);
+			expect(sessionRequests().at(-1)?.meta).toEqual({ antigravity: { systemPrompt: { append: NATIVE_TOOLS_PREFER_MCP_NOTE } } });
 		} finally {
 			vi.unstubAllEnvs();
 		}

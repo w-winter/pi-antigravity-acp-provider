@@ -59,7 +59,7 @@ One Antigravity prompt normally spans the whole turn. While Pi runs a tool, Anti
 
 The provider serves Pi's active tools from an authenticated MCP server inside the Pi process. Pi executes the calls, so Pi's hooks and permission extensions apply to them. Each Antigravity process lists that server in its private `mcp_config.json`, and every tool is declared to the model with its own schema. `doctor` names any Pi tool the bridge cannot offer and why.
 
-Antigravity's own built-in tools, such as `run_command`, `read_file` and `invoke_subagent`, are on by default. The `nativeTools` setting can deny or remove them, as described in [Settings](#settings).
+Antigravity's own built-in tools, such as `run_command`, `read_file` and `invoke_subagent`, are on by default. The `nativeTools` setting can ask the model to prefer Pi's tools, deny the built-in tools or remove them, as described in [Settings](#settings).
 
 ### The next turn: resume or rebuild
 
@@ -130,7 +130,7 @@ Set `PI_ANTIGRAVITY_ACP_OAUTH_MODE=manual` to force this flow, or `PI_ANTIGRAVIT
 - Steer the model while a Pi tool runs, within the same turn.
 - Continue Pi forks, `/tree` branches, compacted sessions and reopened sessions from the history Pi selected.
 - Let Pi compact before Antigravity replaces a conversation's history with its own summary.
-- Keep, deny or remove Antigravity's built-in tools, and choose whether a custom agent runs.
+- Keep, discourage, deny or remove Antigravity's built-in tools, and choose whether a custom agent runs.
 - Read Antigravity quota without a model turn, from a command or from other extensions.
 
 ## Settings
@@ -142,7 +142,7 @@ Settings live in `$PI_CODING_AGENT_DIR/antigravity-acp-provider/config.json`, wh
 | `permissions` | `default`, `auto_edit`, `yolo` | `yolo` |
 | `runtimeUpdates` | `automatic`, `notify`, `manual`; see [Runtime updates](docs/RUNTIME-UPDATES.md) | `automatic` |
 | `toolActivity` | `off`, `compact` (one line per Antigravity tool call), `full` (every update and its details) | `compact` |
-| `nativeTools` | `all`, `blocked`, `none`; see below | `all` |
+| `nativeTools` | `all`, `preferMcp`, `blocked`, `none`; see below | `all` |
 
 Records of the Antigravity conversations each Pi session uses are saved beside the config in `native-sessions.json`, with receipts in `native-history/` and a log of history operations in `history-events.jsonl`.
 
@@ -153,8 +153,11 @@ Records of the Antigravity conversations each Pi session uses are saved beside t
 | `nativeTools` | Agent | Built-in tools | Antigravity's system prompt |
 |---|---|---|---|
 | `"all"` (default) | Antigravity's standard agent | available | unchanged |
+| `"preferMcp"` | Antigravity's standard agent | available | unchanged, plus a note asking the model to prefer the MCP tools |
 | `"blocked"` | Antigravity's standard agent | declared, but every call is denied | unchanged, plus a note that the built-in tools are disabled |
 | `"none"` | the provider's own agent | not declared | replaced by a one-line agent prompt |
+
+With `"preferMcp"`, no hook runs and the built-in tools stay available. The provider appends a short note to Antigravity's system prompt asking the model to prefer the MCP tools, and naming Pi's `read`, `edit`, `write` and `bash` tools next to the built-in tools they replace. A built-in tool the model still chooses runs normally. Its steps exist only in Antigravity's conversation, so Pi's hooks don't see them, Pi's history doesn't record them, and a rebuilt conversation lacks them.
 
 With `"blocked"` and `"none"`, a hook denies every tool whose name does not start with `mcp_`, so only Pi's tools run. The model sees the denial reason, which tells it to use the MCP tools. With `"blocked"`, Antigravity's system prompt still describes the built-in tools and cannot be removed, so the provider appends a short note saying they are disabled and the model should use the session's MCP tools. The note does not name Pi or include Pi's instructions. With `"none"`, the agent definition sets `excludeDefaultComponents`, which leaves out Antigravity's default prompt sections and built-in tools. The hook also denies `manage_task`, `list_resources` and `read_resource`, which Antigravity still declares for this agent. This cuts Antigravity's own share of each request from about 10,000 tokens to a few hundred.
 
@@ -251,7 +254,7 @@ This comparison uses [upstream `pi-antigravity-acp-provider` 0.1.26](https://git
 ### Pi's tools and Antigravity's built-in tools
 
 - Lists the Pi tool server in each process's private `mcp_config.json` with a 60-minute call timeout and declares every Pi tool with its schema. Upstream sends the server with the session, where Antigravity ends each call after 180 seconds, and lowers Pi bash timeouts above 150 seconds to 150 seconds.
-- Offers `nativeTools`: `all`, `blocked` (a hook denies every built-in call on the standard agent) and `none` (a lean custom agent without Antigravity's default prompt or built-in tools). Upstream's `enabledTools` and `disabledTools` send a session tool filter, which its standalone server applies and `agy acp` 1.5.27 ignores.
+- Offers `nativeTools`: `all`, `preferMcp` (a system-prompt note asks the model to prefer Pi's tools), `blocked` (a hook denies every built-in call on the standard agent) and `none` (a lean custom agent without Antigravity's default prompt or built-in tools). Upstream's `enabledTools` and `disabledTools` send a session tool filter, which its standalone server applies and `agy acp` 1.5.27 ignores.
 
 ### Steering
 

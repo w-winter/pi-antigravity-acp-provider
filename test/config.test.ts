@@ -48,7 +48,7 @@ describe("permission configuration", () => {
 		const directory = fs.mkdtempSync(path.join(os.tmpdir(), "antigravity-acp-native-tools-"));
 		directories.push(directory);
 		const file = path.join(directory, "config.json");
-		for (const nativeTools of ["all", "blocked", "none"] as const) {
+		for (const nativeTools of ["all", "preferMcp", "blocked", "none"] as const) {
 			fs.writeFileSync(file, JSON.stringify({ nativeTools }));
 			expect(loadConfig(file).nativeTools).toBe(nativeTools);
 		}
