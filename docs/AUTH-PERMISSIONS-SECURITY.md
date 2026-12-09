@@ -108,7 +108,7 @@ Records are memory-only and single-use. Compare ids/session/generation and atomi
 
 ### UI and headless behavior
 
-The registered permission tool receives a safe, bounded summary and uses tool execution context/UI APIs to ask. Pi may not expose a truly private tool registry: M0 must test whether this tool can be activated only for its continuation. Regardless, exclude it from the Gemini MCP bridge and make direct/hallucinated calls strict no-ops unless an exact live broker id, Pi session, and generation match. If it remains visible to other models, document that catalog pollution rather than claiming it is hidden. Show:
+The registered permission tool receives a safe, bounded summary and uses tool execution context/UI APIs to ask. The tool is active only while an `antigravity-acp` model is selected outside `yolo` mode, so other models' turns never declare it. Exclude it from the Gemini MCP bridge and make direct/hallucinated calls strict no-ops unless an exact live broker id, Pi session, and generation match. Show:
 
 - action title and kind;
 - command or file location where available;

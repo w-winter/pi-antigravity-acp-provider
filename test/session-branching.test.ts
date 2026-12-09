@@ -10,6 +10,7 @@ import { AntigravityAcpConnection } from "../src/acp/connection.js";
 import type { PiSessionRegistration } from "../src/history-sync.js";
 import { AntigravityRuntime, PERMISSION_RESULT_KIND, PERMISSION_TOOL_NAME } from "../src/runtime.js";
 import type { PiEventWriter } from "../src/stream/pi-events.js";
+import type { PermissionMode } from "../src/config.js";
 import { testHistory, type TestHistory } from "./helpers/native-history.js";
 
 // Synthetic ACP processes and an in-memory native store: these tests check which
@@ -25,7 +26,7 @@ afterEach(async () => {
 	for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
-function setup(history: TestHistory = testHistory()) {
+function setup(history: TestHistory = testHistory(), mode: PermissionMode = "yolo") {
 	roots.push(history.root);
 	const runtime = new AntigravityRuntime((options) => {
 		const connection = new AntigravityAcpConnection({ ...options, command: process.execPath, args: [fakeAgent] });
@@ -36,7 +37,7 @@ function setup(history: TestHistory = testHistory()) {
 			return prompt(request, signal);
 		};
 		return connection;
-	}, "yolo", history);
+	}, mode, history);
 	runtimes.push(runtime);
 	return { runtime, history };
 }
@@ -191,7 +192,8 @@ describe("session branching", () => {
 	});
 
 	it("never lets a one-off request deliver results into a persistent session's parked prompt", async () => {
-		const { runtime } = setup();
+		// Antigravity asks for permission only outside yolo.
+		const { runtime } = setup(undefined, "default");
 		register(runtime, { piSessionId: "owner" });
 		const messages = [user("request permission")];
 		const parked = await turn(runtime, messages, "owner");

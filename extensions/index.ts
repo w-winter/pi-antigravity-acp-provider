@@ -90,6 +90,9 @@ export function registerAntigravityAcp(
 		description: "Presents an Antigravity ACP permission request to the user. Only call IDs emitted by the provider are valid.",
 		parameters: Type.Object({ requestId: Type.String({ minLength: 1, maxLength: 128 }) }),
 		executionMode: "sequential",
+		// Declared only on this provider's turns outside yolo, where Antigravity can ask for permission; see syncPermissionTool.
+		exposure: "model-only",
+		defaultActive: false,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const request = runtime.getPermission(params.requestId);
 			if (!request) throw new Error("This Antigravity permission request is missing, expired, or already used");
@@ -120,6 +123,25 @@ export function registerAntigravityAcp(
 				details,
 			};
 		},
+	});
+
+	/** `names` with the permission tool present exactly when this provider's turn can receive a permission request. */
+	function permissionLoadout(names: string[], providerId: string | undefined): string[] {
+		const wanted = providerId === provider.id && runtime.getPermissionMode() !== "yolo";
+		if (wanted === names.includes(PERMISSION_TOOL_NAME)) return names;
+		return wanted ? [...names, PERMISSION_TOOL_NAME] : names.filter((name) => name !== PERMISSION_TOOL_NAME);
+	}
+
+	function syncPermissionTool(providerId: string | undefined): void {
+		const active = pi.getActiveTools();
+		const next = permissionLoadout(active, providerId);
+		if (next !== active) pi.setActiveTools(next);
+	}
+
+	pi.on("model_select", (event) => syncPermissionTool(event.model.provider));
+	pi.on("before_agent_start", (event, ctx) => {
+		const options = event.systemPromptOptions;
+		options.selectedTools = permissionLoadout(options.selectedTools, ctx.model?.provider);
 	});
 
 	const commandDefinition = {
@@ -200,6 +222,7 @@ export function registerAntigravityAcp(
 				const mode: PermissionMode = requested;
 				await runtime.setPermissionMode(mode);
 				savePermissionMode(mode);
+				syncPermissionTool(ctx.model?.provider);
 				ctx.ui.notify(
 					mode === "yolo"
 						? "Antigravity permission mode: yolo. Commands and edits may run without confirmation."
@@ -309,6 +332,7 @@ export function registerAntigravityAcp(
 	});
 
 	pi.on("session_start", (event, ctx) => {
+		syncPermissionTool(ctx.model?.provider);
 		const manager = ctx.sessionManager;
 		const inMemoryParent = event.reason === "fork" ? shared.forkSources.get(manager) : undefined;
 		shared.forkSources.delete(manager);

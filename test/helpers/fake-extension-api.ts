@@ -14,6 +14,8 @@ export interface FakeExtensionApi {
 	api: ExtensionAPI;
 	providers: Provider[];
 	tools: Map<string, Tool>;
+	/** Tool names declared to the model, as Pi's `getActiveTools()` reports them. */
+	activeTools: () => string[];
 	commands: Map<string, Command>;
 	handlers: Map<string, Handler[]>;
 	listeners: Map<string, EventListener[]>;
@@ -23,6 +25,7 @@ export interface FakeExtensionApi {
 export function createFakeExtensionApi(registry: FakeProviderRegistry): FakeExtensionApi {
 	const providers: Provider[] = [];
 	const tools = new Map<string, Tool>();
+	let active: string[] = [];
 	const commands = new Map<string, Command>();
 	const handlers = new Map<string, Handler[]>();
 	const listeners = new Map<string, EventListener[]>();
@@ -33,6 +36,11 @@ export function createFakeExtensionApi(registry: FakeProviderRegistry): FakeExte
 		},
 		registerTool(tool: Tool) {
 			tools.set(tool.name, tool);
+			if (tool.defaultActive !== false) active = [...active, tool.name];
+		},
+		getActiveTools: () => [...active],
+		setActiveTools(names: string[]) {
+			active = [...names];
 		},
 		registerCommand(name: string, command: Command) {
 			commands.set(name, command);
@@ -55,6 +63,7 @@ export function createFakeExtensionApi(registry: FakeProviderRegistry): FakeExte
 		api: api as unknown as ExtensionAPI,
 		providers,
 		tools,
+		activeTools: () => [...active],
 		commands,
 		handlers,
 		listeners,
@@ -66,6 +75,8 @@ export function createFakeExtensionApi(registry: FakeProviderRegistry): FakeExte
 
 export interface FakeContext {
 	cwd: string;
+	/** The selected model; only its provider matters to these tests. */
+	model?: { provider: string };
 	hasUI: true;
 	sessionManager: {
 		getSessionId(): string;

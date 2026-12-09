@@ -184,11 +184,13 @@ When Gemini sends `session/request_permission`:
 
 1. The ACP request stays pending in `PermissionBroker`.
 2. Close any open Pi text/thinking block.
-3. Emit a Pi `toolCall` for the registered `gemini_acp_permission` tool and terminate this Pi stream with `toolUse`.
+3. Emit a Pi `toolCall` for the registered `antigravity_acp_permission` tool and terminate this Pi stream with `toolUse`.
 4. Pi executes the permission tool, which shows/selects the choices and returns a machine-readable selection.
 5. Pi invokes the provider again with that `toolResult` in context.
 6. Find the parked request by an unguessable call id, verify session/generation, resolve it with the offered ACP option id, and resume reading the same ACP prompt—do **not** send another `session/prompt`.
 7. Continue until the Gemini prompt ends or another round trip is required.
+
+The permission tool is registered with `exposure: "model-only"` and `defaultActive: false`. The extension declares it only while an `antigravity-acp` model is selected and the permission mode is not `yolo`, so other providers' turns never see it. It syncs the active tool set on session start, model selection and permission-mode changes, and edits `selectedTools` in `before_agent_start`. In `yolo`, Antigravity runs with `--dangerously-skip-permissions` and does not ask, so a permission request that arrives anyway is refused without a Pi tool call.
 
 The binding's overall prompt deadline pauses only while Pi is actively collecting user permission. Abort resolves the ACP permission with `cancelled` and tears down as needed.
 

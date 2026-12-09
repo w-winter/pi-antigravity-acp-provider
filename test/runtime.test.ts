@@ -290,9 +290,10 @@ describe("AntigravityRuntime", () => {
 	});
 
 	it("parks a permission request and resumes it from a Pi tool result", async () => {
+		// Antigravity asks for permission only outside yolo.
 		const runtime = new AntigravityRuntime(
 			(options) => new AntigravityAcpConnection({ ...options, command: process.execPath, args: [fakeAgent] }),
-			"yolo",
+			"default",
 			testHistory(),
 		);
 		try {

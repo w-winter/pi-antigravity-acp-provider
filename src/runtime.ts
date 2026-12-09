@@ -247,6 +247,10 @@ export class AntigravityRuntime {
 		return change;
 	}
 
+	getPermissionMode(): PermissionMode {
+		return this.permissionMode;
+	}
+
 	setToolActivityMode(mode: ToolActivityMode): void {
 		this.toolActivityMode = mode;
 	}

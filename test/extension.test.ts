@@ -107,6 +107,29 @@ describe("extension entry point", () => {
 		expect(ctx.ui.notify).toHaveBeenCalledWith("Antigravity tool activity: off", "info");
 	});
 
+	it("activates the permission tool only for Antigravity turns that can ask for permission", async () => {
+		const { pi, ctx } = await load("parent");
+		const antigravity = { ...ctx, model: { provider: "antigravity-acp" } };
+		const other = { ...ctx, model: { provider: "anthropic" } };
+		const active = () => pi.activeTools().includes(PERMISSION_TOOL_NAME);
+		expect(active()).toBe(false);
+		// SAFETY: the command handler reads only the ui, model and model-registry fields this test context provides.
+		await pi.commands.get("antigravity-acp")!.handler("permissions default", antigravity as never);
+		expect(active()).toBe(true);
+		await pi.emit("model_select", { model: other.model }, other);
+		expect(active()).toBe(false);
+		const options = { selectedTools: ["read"] };
+		await pi.emit("before_agent_start", { systemPromptOptions: options }, antigravity);
+		expect(options.selectedTools).toEqual(["read", PERMISSION_TOOL_NAME]);
+		await pi.emit("session_start", { reason: "startup" }, other);
+		expect(active()).toBe(false);
+		await pi.emit("model_select", { model: antigravity.model }, antigravity);
+		expect(active()).toBe(true);
+		// SAFETY: the command handler reads only the ui, model and model-registry fields this test context provides.
+		await pi.commands.get("antigravity-acp")!.handler("permissions yolo", antigravity as never);
+		expect(active()).toBe(false);
+	});
+
 	it("keeps the parent session usable after a child instance shuts down", async () => {
 		await load("parent");
 		const child = await load("child");
@@ -164,6 +187,9 @@ describe("extension entry point", () => {
 	it("resolves a permission parked through one instance with another instance's permission tool", async () => {
 		const parent = await load("parent");
 		const child = await load("child");
+		// Antigravity asks for permission only outside yolo.
+		// SAFETY: the command handler reads only the ui and model-registry fields this test context provides.
+		await parent.pi.commands.get("antigravity-acp")!.handler("permissions default", parent.ctx as never);
 		const parked = await stream([user("request permission")], "parent", parent.pi.providers[0]);
 		const call = parked.content.find((block) => block.type === "toolCall");
 		if (call?.type !== "toolCall") throw new Error("missing permission tool call");

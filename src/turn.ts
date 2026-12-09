@@ -154,7 +154,8 @@ export function requestPermission(
 	binding: Binding | undefined,
 	request: RequestPermissionRequest,
 ): Promise<RequestPermissionResponse> {
-	if (!binding?.writer || binding.writer.finished || binding.permission || binding.abortRequested || request.sessionId !== binding.session.sessionId) {
+	// In yolo the Pi permission tool is inactive, so a request Antigravity still sends is refused.
+	if (!binding?.writer || binding.mode === "yolo" || binding.writer.finished || binding.permission || binding.abortRequested || request.sessionId !== binding.session.sessionId) {
 		return Promise.resolve({ outcome: { outcome: "cancelled" } });
 	}
 	const id = crypto.randomUUID();

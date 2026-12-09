@@ -51,7 +51,8 @@ describe("Pi results arriving after the ACP prompt ended", () => {
 				}
 			};
 			return connection;
-		}, "yolo", history);
+			// Antigravity asks for permission only outside yolo.
+		}, request === "permission" ? "default" : "yolo", history);
 		try {
 			const context: Context = {
 				messages: [{ role: "user", content: `use ${request}`, timestamp: 1 }],
