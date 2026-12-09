@@ -38,4 +38,4 @@ if (status.updateAvailable) {
 
 ## Moving to a newer release
 
-Supporting a newer `agy` release takes a provider change. Qualify the release as described in [MAINTENANCE.md](MAINTENANCE.md#qualifying-an-agy-release), then update `QUALIFIED_CLI_RELEASE` with its version, archive URL, SHA-512, binary SHA-256 and a new contract ID. Each conversation the provider creates records the contract it was written under, and the planner copies history only from conversations of the active contract. After an update, the first prompt of each Pi session therefore imports its selected history in full.
+Supporting a newer `agy` release takes a provider change. Qualify the release as described in [DEVELOPMENT.md](../DEVELOPMENT.md#qualifying-an-agy-release), then update `QUALIFIED_CLI_RELEASE` with its version, archive URL, SHA-512, binary SHA-256 and a new contract ID. Each conversation the provider creates records the contract it was written under, and the planner copies history only from conversations of the active contract. After an update, the first prompt of each Pi session therefore imports its selected history in full.

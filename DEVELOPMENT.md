@@ -1,0 +1,98 @@
+# pi-antigravity-acp-provider development
+
+Notes for changing this fork: the rules the code keeps, how to test it, how to qualify a new `agy` release, and how to take changes from upstream. [README.md](README.md) describes the provider for users, and the documents under [`docs/`](#reference-documents) cover the protocol and storage details.
+
+## Invariants
+
+- **A conversation holds exactly what its receipt says.** The provider reuses a warm Antigravity conversation only when its latest receipt matches the selected Pi history (message count and digest) and the current instructions digest, and no prompt has run since that receipt without producing a new one. Anything else is planned again in `src/history-sync.ts`.
+- **Copies never write to their source.** Sources are read through SQLite backup snapshots. A copy goes into a new conversation whose ID is claimed before anything writes to it, so returning to another branch finds that branch's history unchanged.
+- **Historical tool calls never run again.** Imported calls carry the result Pi recorded or an explicit error that says no result was present.
+- **Results reach a parked prompt only for the history it received.** `validateContinuation` requires the same prefix, the same assistant slice, one result per pending call, and then only user messages, which are steering. Anything else retires the parked prompt and rebuilds.
+- **Antigravity never compacts first.** `assertContextFits` checks every prompt and every set of tool results before they are sent. A projection above the model's `contextWindow` fails with an error Pi treats as a context overflow.
+- **The user's Antigravity configuration is never modified.** Each process gets a temporary Gemini home that links the user's `~/.gemini` except `mcp_config.json`, hooks and custom agents. The provider writes its own versions of those into the temporary home only.
+- **The bridge token stays private.** Each process gets its own token. The provider writes it only to the temporary home's `mcp_config.json` (mode 0600) and removes it from the environment before `agy` starts.
+- **Only the qualified binary runs.** `src/acp/cli-runtime.ts` accepts the installed `agy` only when its selection record and SHA-256 match `QUALIFIED_CLI_RELEASE`. A verified file is not hashed again until its identity changes.
+- **`nativeTools` decides whether a custom agent runs.** Only `"none"` selects one. An unknown value fails the request instead of choosing an agent.
+
+## Tests
+
+```bash
+npm run check          # typecheck and offline tests
+npm run pack:check
+npm run test:packed    # installs the packed tarball and loads it
+npm run test:real-acp  # initializes the installed agy acp
+npm run test:live      # sends a real authenticated prompt
+npm run test:qualify   # live qualification: ACP behavior, branching, tool policy, steering, long tool calls
+```
+
+The offline tests drive scripted ACP agents in `test/fixtures/`. A global setup gives every offline run a throwaway `HOME`, so no test can change the developer's credentials or settings.
+
+The live tests use the cached Antigravity sign-in and the real conversation store, but a temporary provider catalogue. They delete every conversation they create. They use `gemini-4-hydrogen-low` to keep quota use small. One test continues a conversation on `claude-sonnet-5-5-low`, which `-t '^(?!.*Claude)'` skips. Set `PI_ANTIGRAVITY_LIVE_ARTIFACTS` to a directory to keep a JSON record of each live turn, and set `PI_CODING_AGENT_DIR` to a directory whose `antigravity-acp-provider/config.json` chooses the `nativeTools` setting under test.
+
+CI checks Node 22.19.0 and 24: typecheck, tests, packing, the packed install, and `npm audit --audit-level=moderate`. Live tests are opt-in and never run in CI.
+
+## Supported versions
+
+- Pi 1.8.x. Both Pi development packages are pinned together to 1.8.0. The host-provided Pi packages remain wildcard peers, following Pi's package contract.
+- Node.js 22.19.0 and 24. Node declarations track the 24.x line; Node 26 declarations are excluded until that runtime is supported.
+- ACP SDK 2.12.1 and ACP protocol 1, through the SDK's full-v1 `/unstable` entrypoint for draft usage and session lifecycle fields. See [ACP-SDK-MIGRATION.md](docs/ACP-SDK-MIGRATION.md).
+- Google's `agy` CLI 1.5.27 on Apple silicon macOS, the release defined by `QUALIFIED_CLI_RELEASE`. See [RUNTIME-UPDATES.md](docs/RUNTIME-UPDATES.md).
+- TypeScript 7.0.2. The multiprocess session-store tests bundle the implementation with esbuild, which avoids removed compiler APIs while keeping real lock contention between processes.
+
+## Dependency updates
+
+Pi's two packages are updated together. Pin ACP SDK updates exactly and keep the model-selection, usage, cancellation, permission and transport tests passing; SDK 2.x is still ACP protocol v1. Before committing an update, run `npm run check`, the packed install, and the full audit. An audit finding reports an advisory in a dependency. Whether the provider reaches the affected code needs checking separately. Do not use `npm audit fix --force` in place of compatibility work.
+
+Pi 1.8.0 pins `minimatch` 11.0.9, which has a low-severity advisory that no Pi release fixes yet. The audit at `moderate` passes, and production dependencies have no advisories. Development dependencies do not patch a user's separately installed Pi, so keep the host updated as well.
+
+## Qualifying an agy release
+
+A release qualifies when all of these hold:
+
+- Antigravity loads the conversations that the provider copies and imports.
+- The tool controls behind `"nativeTools": "blocked"` and `"none"` still work, and Pi's tools are declared directly instead of through `call_mcp_tool`.
+- The provider's context window stays below the release's compaction point.
+
+Qualification runs on Apple silicon macOS with a signed-in account and uses real model turns.
+
+1. Read the candidate's archive URL from Google's `agy` release manifest (the `LATEST_URL` in `src/acp/cli-runtime.ts`), download the archive, and compute its SHA-512 and the SHA-256 of its `antigravity` binary.
+2. Put them in `QUALIFIED_CLI_RELEASE` with the version and a new `contractId`, then install the release with `/antigravity-acp update`.
+3. Run `npm run check`, then `PI_ANTIGRAVITY_LIVE_ARTIFACTS=/absolute/output/directory npm run test:qualify` once each with `"nativeTools": "all"`, `"blocked"` and `"none"`. These tests fork a conversation, alternate `/tree` branches, reopen both sessions, import compacted, other-provider, image and interrupted parallel history, continue a Gemini conversation on Claude, deliver steering with a parked tool result, hold a Pi tool call open for 200 seconds, and switch one conversation through all three `nativeTools` settings, checking each one's declared tools, prompt note and denied shell call. Fix any failing encoding in `src/acp/native-history.ts` and `src/acp/native-contract.ts`.
+4. Check the compaction point. Each request record Antigravity writes to a conversation's `gen_metadata` table states the model's compaction limit, which is 512,000 tokens for Gemini 4 models in 1.5.27. If it changed, grow a conversation through `agy acp` in steps until Antigravity writes a checkpoint step (step type 23), and set `CONTEXT_WINDOW` in `src/models.ts` below the largest request that did not compact. In 1.5.27, a 500,277-token request did not compact and one of about 508,000 tokens did, so the window is 492,000.
+
+Each conversation the provider creates records the contract it was written under, and the planner copies only from conversations of the active contract, so the first prompt of each session after a runtime change imports its selected history in full.
+
+## Profiles
+
+`PI_CODING_AGENT_DIR` selects the provider configuration, the native session catalogue and its receipts. Initial configuration migration copies only permission and update settings, preserves the source, and never overwrites an existing target. Sessions are not migrated. Antigravity's own credentials and managed runtime are shared across profiles, so every Pi profile uses the same Antigravity account.
+
+## Syncing with upstream
+
+The fork takes upstream changes by cherry-picking or reimplementing them, never by merging: upstream's history replay, steering, tool filtering and runtime differ from this fork's by design (see [Differences from upstream](README.md#differences-from-upstream)), so most upstream commits conflict with it. The reference commit in that section records the newest upstream commit already reviewed.
+
+With `upstream` pointing at [zacbemis/pi-antigravity-acp-provider](https://github.com/zacbemis/pi-antigravity-acp-provider):
+
+```bash
+git fetch upstream
+git log --reverse --format='%h %ad %s' --date=short <reference commit>..upstream/main
+```
+
+Sort each commit into one of these:
+
+- **Cherry-pick** a change that applies to this fork's design. Use `git cherry-pick --no-commit <commit>`, resolve conflicts, adapt tests to this fork's interfaces, run `npm run check`, stage the files by path, and commit with `git commit -C <commit>` so the commit keeps upstream's message and author.
+- **Reimplement** a change whose idea fits this fork but whose code conflicts with its design, in a commit of the fork's own.
+- **Skip** a change that this fork already covers, that only affects upstream's standalone server, or that would undo a difference listed in the README. Release and dependency-bump commits are redone with `npm install` instead of cherry-picked.
+
+Then update the reference commit and the lists in [Differences from upstream](README.md#differences-from-upstream), and add the changes to [CHANGELOG.md](CHANGELOG.md).
+
+## Reference documents
+
+| Document | Contents |
+|---|---|
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Processes, sessions, native history and branching, the context window, and the private Antigravity home |
+| [docs/PROTOCOL-MAPPING.md](docs/PROTOCOL-MAPPING.md) | ACP-to-Pi event, content, stop-reason, usage, and tool mapping |
+| [docs/AUTH-PERMISSIONS-SECURITY.md](docs/AUTH-PERMISSIONS-SECURITY.md) | Credentials, permission round trips, and the threat model |
+| [docs/RUNTIME-UPDATES.md](docs/RUNTIME-UPDATES.md) | The provider's own `agy` runtime, its verification, update checks, and moving to a newer release |
+| [docs/ACP-SDK-MIGRATION.md](docs/ACP-SDK-MIGRATION.md) | How the provider uses ACP SDK 2.x while negotiating ACP protocol v1 |
+| [docs/plans/session-branching-native-contract-1.5.0.md](docs/plans/session-branching-native-contract-1.5.0.md) | Qualification record for the native conversation encodings that history reconstruction writes |
+| [docs/releases/](docs/releases/) | Upstream release notes up to v0.1.21, from before the fork |

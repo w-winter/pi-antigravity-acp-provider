@@ -1,0 +1,55 @@
+# Changelog
+
+This file lists notable changes to this fork, newest first. The fork has no version numbers of its own, so changes are grouped by the date they landed on main. It started from upstream 0.1.21 ([`4e827f6`](https://github.com/zacbemis/pi-antigravity-acp-provider/commit/4e827f6)). Upstream's [release notes](docs/releases/) cover earlier history. Each entry says what was wrong or missing, then what the provider does now.
+
+## 2026-12-09
+
+### Added
+
+- **Runs on `agy acp`.** The provider ran Google's standalone ACP server, which replaced a conversation's history with its own summary somewhere between 149,000 and 161,000 tokens. It now runs `agy acp` from a verified copy of the `agy` 1.5.27 CLI release and reports a 492,000-token context window, the largest request size measured to stay below `agy`'s compaction point. The provider checks every prompt and every set of tool results against that window. A request that would pass it fails as a context overflow, so Pi compacts first.
+- **Claude models.** Antigravity's Claude Opus and Sonnet models are offered with their effort levels as Pi thinking levels. They draw on a separate quota from the Gemini models, and switching a session to them keeps its Antigravity conversation. Antigravity's plan-and-execute orchestrator models are not offered.
+- **Quota without a model turn.** `quota` and the quota event read `agy usage --json`.
+- **Blocked and lean built-in tools.** `nativeTools` gains `"blocked"`, which keeps Antigravity's standard agent and denies every built-in tool call through a hook, so no custom agent runs. `"none"` now runs a lean agent without Antigravity's default prompt or built-in tools, which cuts Antigravity's own share of each request from about 10,000 tokens to a few hundred. An unknown value fails the request instead of choosing an agent.
+- **Pi tool calls of up to 60 minutes.** Antigravity ended a Pi tool call after 180 seconds and told the model it had failed. Each process now lists Pi's tool server in a private MCP configuration with a 60-minute call timeout, and every Pi tool is declared with its own schema.
+- **Steering in the same turn.** A message sent while a Pi tool ran ended the parked turn and rebuilt the conversation. It now reaches the model with that tool's result, within the same turn.
+- **Error diagnostics**, cherry-picked from upstream ([#134](https://github.com/zacbemis/pi-antigravity-acp-provider/pull/134), Yongzhao Chen). A failed turn carries an `antigravity-acp:error` entry in the assistant message's `diagnostics`, with the error code and, for quota errors, whether the account is exhausted or rate-limited.
+- **Subcommand autocomplete**, cherry-picked from upstream (Zac Bemis). `/antigravity-acp ` completes subcommands and their options.
+
+### Fixed
+
+- **Thinking levels per model**, cherry-picked from upstream ([#129](https://github.com/zacbemis/pi-antigravity-acp-provider/pull/129), Daniel Nouri). Every model was offered the levels of whichever model was selected, so Carbon, Opus and Sonnet offered `xhigh`, which Antigravity does not list for them. Each model now offers exactly the levels Antigravity lists.
+- **Startup model selection**, cherry-picked from upstream ([#113](https://github.com/zacbemis/pi-antigravity-acp-provider/pull/113), Zac Bemis). Before discovery finished, Pi could give a Gemini 4 model another model's thinking map and send a wrong effort ID. The provider now corrects the map from the discovered catalog. Neon is also in the offline catalog.
+- **The permission tool appeared for every model.** The provider now declares it while an Antigravity model is selected and the permission mode is `default` or `auto_edit`. It refuses a permission request that arrives in `yolo` without making a tool call.
+- **Turns waited on update checks.** With automatic updates, the first turn after the daily cache expired waited on Google's release manifest, and every turn hashed the 266 MB `agy` binary, about 140 ms each time. An installed release is now ready without a network request. The provider hashes the binary again only when the file changes.
+
+### Changed
+
+- Removed the standalone server's signed runtime catalog and its publishing workflow, its native-history harness, unused modules and exports, and the planning documents that described the earlier Gemini CLI design.
+- Updated the ACP SDK from 2.6.0 to 2.12.1 and the Pi development packages from 1.5.2 to 1.8.0. The audit no longer reports critical or high advisories.
+
+## 2026-11-23
+
+### Fixed
+
+- **`agy` started the user's own MCP servers.** Each ACP process now gets a temporary view of `~/.gemini` without the user's `mcp_config.json`. Pi's MCP servers reach Antigravity through the provider's bridge.
+
+## 2026-11-22
+
+### Added
+
+- Qualified the standalone ACP server 1.5.2 for history reconstruction.
+
+### Fixed
+
+- **Account sessions wrote into the project.** Model discovery, quota and sign-in checks opened sessions with Antigravity's built-in tools, so the standalone server wrote `skills/system/run-workflow/SKILL.md` into the working directory. Those sessions now open without built-in tools.
+
+## 2026-11-21
+
+### Added
+
+- **Forks and `/tree` branches continue from Antigravity's own records.** A Pi session whose history no longer matched its saved Antigravity session, such as a fork, a `/tree` branch or a compacted session, started a new Antigravity session and replayed Pi's history into it as truncated text. The provider now records which Antigravity conversation holds which part of each Pi session's history. It resumes a conversation whose records match the selected history exactly, and otherwise copies the longest matching part into a new conversation and imports the rest as structured messages, tool calls and results. Historical tool calls never run again.
+- **`nativeTools`.** Setting `"nativeTools": "none"` turns off Antigravity's built-in tools and appends a short note to its system prompt saying that they are unavailable.
+
+### Fixed
+
+- **Antigravity compacted before Pi.** The provider reported a 1,000,000-token context window, but the standalone server replaced a conversation's history with its own summary somewhere between 148,852 tokens, which did not trigger it, and 160,615 tokens, which did. The provider now reports 148,000 tokens, so Pi compacts first.
