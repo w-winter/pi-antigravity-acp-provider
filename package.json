@@ -30,7 +30,6 @@
     "extensions",
     "src",
     "docs",
-    "runtime-manifest.json",
     "README.md",
     "LICENSE"
   ],
@@ -50,12 +49,9 @@
     "test:real-cli": "npm run test:real-acp",
     "test:live": "PI_ANTIGRAVITY_ACP_LIVE=1 vitest run test/live-authenticated.test.ts",
     "test:qualify": "PI_ANTIGRAVITY_ACP_QUALIFY=1 vitest run test/live-qualification.test.ts",
-    "test:native-history": "PI_ANTIGRAVITY_NATIVE_QUALIFY=1 vitest run test/native-history-qualification.test.ts",
     "check": "npm run typecheck && npm test",
     "pack:check": "npm pack --dry-run",
     "test:packed": "node scripts/packed-install-smoke.mjs",
-    "refresh:runtime-manifest": "node scripts/refresh-runtime-manifest.mjs",
-    "sign:runtime-manifest": "node scripts/sign-runtime-manifest.mjs",
     "prepublishOnly": "npm run check"
   },
   "peerDependencies": {

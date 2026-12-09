@@ -10,7 +10,6 @@ import { promisify } from "node:util";
 import { z } from "zod";
 
 import { AntigravityAcpError, errorMessage } from "./errors.js";
-import { compareRuntimeVersions } from "./runtime-manifest.js";
 import type { RuntimeReadiness } from "./setup.js";
 import { withStoreLock } from "./store-lock.js";
 
@@ -283,6 +282,27 @@ async function extractExecutable(archive: string, executable: string): Promise<v
 		await completed.catch(() => undefined);
 		throw cause;
 	}
+}
+
+/** Orders two `major.minor.patch` versions numerically; throws on any other form. */
+function compareRuntimeVersions(left: string, right: string): number {
+	const leftParts = versionParts(left);
+	const rightParts = versionParts(right);
+	for (let index = 0; index < 3; index++) {
+		const difference = leftParts[index]! - rightParts[index]!;
+		if (difference !== 0) return Math.sign(difference);
+	}
+	return 0;
+}
+
+function versionParts(value: string): [number, number, number] {
+	const match = /^(\d+)\.(\d+)\.(\d+)$/u.exec(value);
+	if (!match) throw new Error(`Invalid Antigravity ACP version: ${value}`);
+	const parts: [number, number, number] = [Number(match[1]), Number(match[2]), Number(match[3])];
+	if (parts.some((part) => !Number.isSafeInteger(part))) {
+		throw new Error(`Invalid Antigravity ACP version: ${value}`);
+	}
+	return parts;
 }
 
 /** Rejects a malformed version, and an entry for the qualified version that differs from the pinned release. */

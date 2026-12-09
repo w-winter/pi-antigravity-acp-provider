@@ -4,11 +4,11 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
-	DEFAULT_CONFIG_PATH,
-	LEGACY_GEMINI_CONFIG_PATH,
 	loadConfig,
 	resolveConfigPath,
 	resolveConfigRoot,
+	resolveDefaultPiConfigPath,
+	resolveLegacyGeminiConfigPath,
 	resolvePiAgentDir,
 	savePermissionMode,
 	saveRuntimeUpdateMode,
@@ -82,8 +82,8 @@ describe("permission configuration", () => {
 		expect(resolvePiAgentDir()).toBe(defaultAgentDir);
 		expect(resolveConfigRoot()).toBe(path.join(defaultAgentDir, "antigravity-acp-provider"));
 		expect(resolveConfigPath()).toBe(path.join(defaultAgentDir, "antigravity-acp-provider", "config.json"));
-		expect(DEFAULT_CONFIG_PATH).toBe(path.join(defaultAgentDir, "antigravity-acp-provider", "config.json"));
-		expect(LEGACY_GEMINI_CONFIG_PATH).toBe(path.join(defaultAgentDir, "gemini-acp-provider", "config.json"));
+		expect(resolveDefaultPiConfigPath()).toBe(path.join(defaultAgentDir, "antigravity-acp-provider", "config.json"));
+		expect(resolveLegacyGeminiConfigPath()).toBe(path.join(defaultAgentDir, "gemini-acp-provider", "config.json"));
 	});
 
 	it("respects PI_CODING_AGENT_DIR environment variable", () => {

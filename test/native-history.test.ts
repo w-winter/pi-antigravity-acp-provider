@@ -12,8 +12,8 @@ import { NativeHistoryStore, type ImportRecord } from "../src/acp/native-history
 import { NativeWriterClaims } from "../src/acp/native-lease.js";
 import { collectFields, ProtoWriter, rewriteFields, type FieldTree } from "../src/acp/native-wire.js";
 
-// Synthetic databases built with the provider's own encoder. The qualification
-// suite (npm run test:native-history) checks these encodings against the runtime.
+// Synthetic databases built with the provider's own encoder. The live qualification
+// suite (npm run test:qualify) checks these encodings against the runtime.
 const roots: string[] = [];
 afterEach(() => {
 	for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });

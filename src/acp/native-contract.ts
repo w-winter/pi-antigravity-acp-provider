@@ -1,59 +1,13 @@
 /**
- * Antigravity ACP runtimes whose native conversation storage this provider has
- * qualified for history reconstruction, and the minimal storage facts that
- * qualification established. See docs/plans/session-branching-native-contract-1.5.0.md.
+ * The minimal native conversation storage facts that history reconstruction relies on. See
+ * docs/plans/session-branching-native-contract-1.5.0.md.
  *
- * Field numbers and enum values are independently recorded wire facts observed
- * in the 1.5.0 runtime's protobuf descriptors and its written databases, and
- * requalified unchanged on 1.5.2. They cover only the records the provider
- * reads, rewrites or synthesizes. Each release has its own contract ID, so the
- * planner never copies a conversation one release wrote into another's.
+ * Field numbers and enum values are independently recorded wire facts observed in the standalone
+ * 1.5.0 runtime's protobuf descriptors and its written databases, and requalified unchanged on
+ * 1.5.2. The live session-branching tests qualify them on the `agy` CLI release that
+ * `QUALIFIED_CLI_RELEASE` pins. They cover only the records the provider reads, rewrites or
+ * synthesizes.
  */
-
-export interface QualifiedRuntime {
-	/** Stable identity recorded on every generation produced under this contract. */
-	contractId: string;
-	version: string;
-	/** Platform key in the runtime manifest, for example `darwin-aarch64`. */
-	platform: string;
-	/** SHA-256 of the signed upstream archive the qualification ran against. */
-	archiveSha256: string;
-}
-
-export const QUALIFIED_RUNTIMES: readonly QualifiedRuntime[] = [
-	{
-		contractId: "agy-acp-1.5.0-darwin-aarch64-v1",
-		version: "1.5.0",
-		platform: "darwin-aarch64",
-		archiveSha256: "c82ecb4ef476bfc35cbe5b2745cdddef873b99c9f5bd7fd11e5ca1fc1667a3fc",
-	},
-	{
-		contractId: "agy-acp-1.5.2-darwin-aarch64-v1",
-		version: "1.5.2",
-		platform: "darwin-aarch64",
-		archiveSha256: "123a16d5c40a8ac99e20f01a62b68dd860fd96b1c528dfb8eaa37ca8733d4845",
-	},
-];
-
-export interface RuntimeArtifactIdentity {
-	version: string;
-	platform: string;
-	archiveSha256: string;
-}
-
-/** Exact match on version, platform and signed archive digest; a version string alone never qualifies. */
-export function findQualifiedRuntime(identity: RuntimeArtifactIdentity): QualifiedRuntime | undefined {
-	return QUALIFIED_RUNTIMES.find((runtime) =>
-		runtime.version === identity.version &&
-		runtime.platform === identity.platform &&
-		runtime.archiveSha256 === identity.archiveSha256,
-	);
-}
-
-/** Whether any runtime has been qualified for this platform. */
-export function platformHasQualifiedRuntime(platform: string): boolean {
-	return QUALIFIED_RUNTIMES.some((runtime) => runtime.platform === platform);
-}
 
 /** Exact table definitions written by the 1.5.0 harness for a conversation database. */
 export const NATIVE_SCHEMA = [

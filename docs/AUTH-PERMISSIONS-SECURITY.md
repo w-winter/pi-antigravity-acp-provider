@@ -1,6 +1,6 @@
 # Authentication, permissions, and security
 
-> **Historical design:** this document describes the superseded Gemini CLI/default-deny architecture. The current Antigravity implementation defaults to `yolo` at the user's request, meaning native commands and edits may run without confirmation. Use `/antigravity-acp permissions default` for the safer prompting posture. See [ANTIGRAVITY-MIGRATION.md](ANTIGRAVITY-MIGRATION.md).
+> **Historical design:** this document describes the superseded Gemini CLI/default-deny architecture. The current Antigravity implementation defaults to `yolo` at the user's request, meaning native commands and edits may run without confirmation. Use `/antigravity-acp permissions default` for the safer prompting posture. See [ARCHITECTURE.md](ARCHITECTURE.md) for the current design.
 
 ## 1. Security posture
 

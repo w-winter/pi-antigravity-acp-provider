@@ -3,7 +3,6 @@ import os from "node:os";
 import path from "node:path";
 
 import { resolveCliRuntime } from "./cli-runtime.js";
-import { AntigravityAcpError } from "./errors.js";
 
 export interface AntigravityLaunch {
 	command: string;
@@ -86,11 +85,6 @@ export function inspectAntigravityAuth(
 export function hasAntigravityAuth(): boolean {
 	const status = inspectAntigravityAuth().status;
 	return status === "api-key-env" || status === "oauth-cached";
-}
-
-/** Logout must be performed through the CLI's runtime-native authentication flow. */
-export function clearAntigravityCredentials(): never {
-	throw new AntigravityAcpError("auth", "Antigravity CLI logout requires the runtime-native logout flow.");
 }
 
 function regularFile(file: string): boolean {

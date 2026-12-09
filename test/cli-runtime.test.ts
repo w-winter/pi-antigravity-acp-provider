@@ -236,6 +236,15 @@ describe("CLI update eligibility", () => {
 		await expect(checkCliRuntimeUpdate(true)).rejects.toMatchObject({ code: "spawn" });
 	});
 
+	it("compares manifest versions numerically and rejects malformed ones", async () => {
+		latestVersion = "1.5.100";
+		await expect(checkCliRuntimeUpdate()).resolves.toMatchObject({ pendingVersion: "1.5.100" });
+		latestVersion = "1.5.3";
+		await expect(checkCliRuntimeUpdate(true)).resolves.toMatchObject({ pendingVersion: undefined });
+		latestVersion = "latest";
+		await expect(checkCliRuntimeUpdate(true)).rejects.toThrow(/Invalid Antigravity ACP version/);
+	});
+
 	it("rejects official metadata that conflicts with the pinned release", async () => {
 		fetchMock.mockResolvedValue(Response.json({
 			version: "1.5.27", url: QUALIFIED_CLI_RELEASE.archiveUrl, sha512: "0".repeat(128),

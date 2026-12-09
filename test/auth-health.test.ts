@@ -4,7 +4,6 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
-	clearAntigravityCredentials,
 	inspectAntigravityAuth,
 	removeConversation,
 	resolveAntigravityAcpDirectory,
@@ -41,15 +40,6 @@ describe("Antigravity CLI auth health", () => {
 			status: "oauth-cached", tokenFile: true, settingsFile: false,
 		});
 		expect(read).not.toHaveBeenCalled();
-	});
-
-	it("requires runtime-native logout and leaves credentials intact", () => {
-		const directory = root();
-		const token = path.join(directory, "antigravity-oauth-token");
-		fs.writeFileSync(token, "synthetic cache");
-		vi.stubEnv("GEMINI_HOME", path.dirname(directory));
-		expect(() => clearAntigravityCredentials()).toThrow(/runtime-native logout/);
-		expect(fs.readFileSync(token, "utf8")).toBe("synthetic cache");
 	});
 
 	it("reports an empty cached-auth file as corrupt", () => {

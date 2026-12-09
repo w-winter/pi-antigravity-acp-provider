@@ -7,7 +7,6 @@ import {
 	resolveCliRuntime,
 } from "./cli-runtime.js";
 import { AntigravityAcpError, errorMessage } from "./errors.js";
-import type { RuntimeRelease, TrustedRuntimeManifest } from "./runtime-manifest.js";
 
 export { updateCliRuntime as updateAntigravityAcpRuntime } from "./cli-runtime.js";
 
@@ -118,12 +117,4 @@ function installedLaunch(): AntigravityLaunch | undefined {
 			cause.message === "Provider-owned Antigravity CLI is not installed.") return undefined;
 		throw cause;
 	}
-}
-
-/** Select a historical standalone release from a signed catalog for maintainer tooling. */
-export function selectApprovedRelease(
-	manifest: TrustedRuntimeManifest,
-	officialVersion: string,
-): RuntimeRelease | undefined {
-	return manifest.releases.find((release) => release.version === officialVersion);
 }

@@ -37,10 +37,6 @@ Qualification runs on Apple silicon macOS with a signed-in account and uses real
 
 Each conversation the provider creates records the contract it was written under, and the planner copies only from conversations of the active contract, so the first prompt of each session after a runtime change imports its selected history in full.
 
-### Standalone ACP server tooling
-
-The repository still holds the tooling for the standalone Antigravity ACP server (`agy_acp_server.par` with `localharness_external`), which earlier versions of the provider ran. The `agy` runtime uses none of it. `npm run test:native-history` drives that server's native harness, as recorded in the [1.5.0 qualification record](plans/session-branching-native-contract-1.5.0.md). The signed `runtime-manifest.json` catalog, `npm run refresh:runtime-manifest`, `npm run sign:runtime-manifest` and the daily `update-runtime-manifest.yml` workflow publish that server's releases.
-
 ## Profiles
 
 `PI_CODING_AGENT_DIR` selects provider configuration, the native session catalogue and its receipts. Initial configuration migration copies only permission/update settings, preserves the source, and never overwrites an existing target. Sessions are not migrated. Antigravity's own credentials and managed runtime are still shared; a Pi profile is not an Antigravity account sandbox.
@@ -52,19 +48,3 @@ The repository still holds the tooling for the standalone Antigravity ACP server
 3. Re-run checks, packed install, and full audit from a clean install. Exercise npm 12 packaging as well as the bundled npm CLI.
 4. Create an annotated `v<version>` tag on that exact main commit and push it. The existing publish workflow uses npm trusted publishing/OIDC; do not introduce a long-lived npm token.
 5. Verify the publish workflow, npm version, and GitHub release. Authenticated prompt/cancellation qualification is opt-in and must be explicitly requested; PR CI does not use real Google credentials.
-
-## Protected runtime publication
-
-This section covers the standalone server's signed catalog, which the `agy` runtime does not read. The `main CI` ruleset requires a PR, an up-to-date base, successful `Check (22.19.0)` and `Check (24)` jobs from GitHub Actions, linear history, and no force pushes or deletion. No actor bypasses these rules. The older disabled `gitrules` ruleset remains unchanged.
-
-The daily updater publishes only `runtime-manifest.json` on a unique automation branch. It opens a PR, refreshes its base, explicitly dispatches `ci.yml`, verifies both real CI jobs on that exact head, and squash-merges through normal protection. Bot-token PR workflows are held for approval under GitHub's current policy. A separate dispatch-only CI reporting job therefore records each actual validation job's result and URL on the exact tested commit; missing/failed jobs are never reported as successful. Failed checks leave the signed PR open for inspection; no fabricated passes or direct main pushes are used.
-
-Repository Actions settings must allow GitHub Actions to create PRs. Default token permissions and validation-job tokens remain read-only. Only the updater grants `contents`, `pull-requests`, and `actions` write permissions; the dispatch-only reporting job has `statuses: write` and read access to Actions metadata. It never approves reviews and needs no PAT, installed app bypass, or auto-merge exemption. Signing keys are removed from runner temporary storage after signing.
-
-Validate the bot path without new artifact downloads or a signing key:
-
-```bash
-gh workflow run update-runtime-manifest.yml -f publication_test=true
-```
-
-This changes only whitespace around the existing valid signed catalog, dispatches both checks, then closes the PR without changing main. To verify the complete protected merge path, also pass `-f merge_publication_test=true`; only whitespace changes, never the signature payload or approved runtime releases.

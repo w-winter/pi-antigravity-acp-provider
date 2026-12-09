@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { testHistory, type TestHistory } from "./helpers/native-history.js";
 import { AntigravityAcpConnection } from "../src/acp/connection.js";
 import { AntigravityAcpError } from "../src/acp/errors.js";
-import { parseUsageQuota } from "../src/acp/usage-quota.js";
+import type { AntigravityQuotaSnapshot } from "../src/acp/usage-quota.js";
 import { QUOTA_REQUEST_CHANNEL } from "../src/constants.js";
 import { PERMISSION_TOOL_NAME } from "../src/runtime.js";
 import {
@@ -19,8 +19,18 @@ import {
 } from "./helpers/fake-extension-api.js";
 
 const fakeAgent = fileURLToPath(new URL("./fixtures/fake-agent.mjs", import.meta.url));
-const usageReply = fs.readFileSync(new URL("./fixtures/usage-reply.md", import.meta.url), "utf8");
 const now = 1_800_000_000_000;
+const quotaSnapshot: AntigravityQuotaSnapshot = { at: now, groups: [
+	{ displayName: "Gemini Models", buckets: [
+		{ window: "weekly", remainingFraction: 0.75, resetTime: "2026-01-12T18:00:00.000Z" },
+		{ window: "5h", remainingFraction: 0.9, resetTime: "2026-01-08T04:30:00.000Z" },
+	] },
+	{ displayName: "Claude and GPT models", buckets: [
+		{ window: "weekly", remainingFraction: 0.6, resetTime: "2026-01-14T09:15:00.000Z" },
+		{ window: "5h", remainingFraction: 1, resetTime: "2026-01-08T06:45:00.000Z" },
+	] },
+	{ displayName: "Gemini 4 Argon", buckets: [{ window: "weekly", remainingFraction: 0.4, resetTime: "2026-01-13T12:00:00.000Z" }] },
+] };
 const model: Model<"antigravity-acp"> = { id: "gemini-test", name: "Test", api: "antigravity-acp", provider: "antigravity-acp", baseUrl: "", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1000000, maxTokens: 8192 };
 const user = (content: string, timestamp = 1): Context["messages"][number] => ({ role: "user", content, timestamp });
 
@@ -310,7 +320,7 @@ describe("extension entry point", () => {
 
 describe("live quota", () => {
 	it("shows the live quota above the process totals", async () => {
-		const snapshot = parseUsageQuota(usageReply, now);
+		const snapshot = quotaSnapshot;
 		const { pi, ctx } = await load("a");
 		const quota = (await spyQuota()).mockResolvedValue(snapshot);
 
@@ -354,7 +364,7 @@ describe("live quota", () => {
 	});
 
 	it("replies once with the live quota snapshot", async () => {
-		const snapshot = parseUsageQuota(usageReply, now);
+		const snapshot = quotaSnapshot;
 		const { pi } = await load("a");
 		(await spyQuota()).mockResolvedValue(snapshot);
 
@@ -389,7 +399,7 @@ describe("live quota", () => {
 	});
 
 	it("replies once when several instances share one event bus", async () => {
-		const snapshot = parseUsageQuota(usageReply, now);
+		const snapshot = quotaSnapshot;
 		const parent = await load("a");
 		// Both instances share the runtime built by the first module graph.
 		(await spyQuota()).mockResolvedValue(snapshot);
