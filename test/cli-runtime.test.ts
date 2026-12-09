@@ -212,10 +212,12 @@ describe("CLI update eligibility", () => {
 		expect(fetchMock).toHaveBeenCalledTimes(3);
 	});
 
-	it.each(["notify", "manual"] as const)("retains a working install without network in %s mode", async (updateMode) => {
+	// Every turn checks readiness, so an installed release must not wait on the update manifest.
+	it.each(["automatic", "notify", "manual"] as const)("retains a working install without network in %s mode", async (updateMode) => {
 		await updateCliRuntime();
 		mode = updateMode;
 		fetchMock.mockClear();
+		skipOneDay();
 		await expect(ensureCliRuntimeReady()).resolves.toEqual({ kind: "ready" });
 		expect(fetchMock).not.toHaveBeenCalled();
 	});

@@ -19,15 +19,14 @@ Every launch rehashes the selected binary and refuses to start one that does not
 
 The provider reads the release manifest that Google publishes for `agy`'s own updater, at most once a day unless an update command forces a check. A release newer than the qualified one is reported as pending and never installed, because the provider has not tested it. At the start of each Pi session, every mode shows a notice the first time it sees each pending release, and `/antigravity-acp doctor` lists it.
 
-- `automatic` also checks before opening an Antigravity process.
+- `automatic` and `manual` check only at session start and when you run `/antigravity-acp update`. Turns make no update request, because the installed release is always the qualified one.
 - `notify` also reports when the qualified release is not installed.
-- `manual` checks only at session start and when you run `/antigravity-acp update`.
 
 `/antigravity-acp update` forces a check and installs the qualified release if it is missing. If the manifest is unavailable, an installed qualified release keeps working. A first installation needs both the manifest and the download.
 
 ## Programmatic bootstrap
 
-`ensureAntigravityAcpReady(onProgress)` installs the qualified release when it is missing and returns `ready`, or `ready-with-pending-release` with the running and pending versions when an automatic check found a newer release. `checkAntigravityAcpUpdate(true)` reports `latestVersion` from Google's manifest, `approvedVersion` (the qualified release), `pendingVersion`, and whether an install is needed.
+`ensureAntigravityAcpReady(onProgress)` runs before every turn. It returns `ready` at once when the qualified release is installed, and it remembers each verified executable for the life of the process, so it re-hashes the executable only after the file changes. When the release is missing, it reads the manifest, installs the release, and returns `ready-with-pending-release` with the running and pending versions if the manifest names a newer release. `checkAntigravityAcpUpdate(true)` reports `latestVersion` from Google's manifest, `approvedVersion` (the qualified release), `pendingVersion`, and whether an install is needed.
 
 ```typescript
 const status = await checkAntigravityAcpUpdate(true);

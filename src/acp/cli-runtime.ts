@@ -9,7 +9,6 @@ import { promisify } from "node:util";
 
 import { z } from "zod";
 
-import { loadConfig } from "../config.js";
 import { AntigravityAcpError, errorMessage } from "./errors.js";
 import { compareRuntimeVersions } from "./runtime-manifest.js";
 import type { RuntimeReadiness } from "./setup.js";
@@ -36,6 +35,8 @@ export const QUALIFIED_CLI_RELEASE: QualifiedCliRelease = Object.freeze({
 const LATEST_URL = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json";
 const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60_000;
 const execFileAsync = promisify(execFile);
+/** File identity of the last executable whose SHA-256 matched; hashing the 266 MB binary takes about 140 ms. */
+let verifiedExecutable: string | undefined;
 
 interface InstalledCliRuntime {
 	command: string;
@@ -84,19 +85,16 @@ export async function checkCliRuntimeUpdate(force = false): Promise<{
 	};
 }
 
+/**
+ * Installs the qualified release when it is missing. An installed runtime is always the qualified release, so
+ * readiness, which runs before every turn, makes no network request; session start and the update commands
+ * report newer releases.
+ */
 export async function ensureCliRuntimeReady(onProgress?: (message: string) => void): Promise<RuntimeReadiness> {
 	assertPlatform();
-	const installed = installedRuntime();
-	if (installed && loadConfig().runtimeUpdates !== "automatic") return { kind: "ready" };
-	let update: Awaited<ReturnType<typeof checkCliRuntimeUpdate>>;
-	try {
-		update = await checkCliRuntimeUpdate();
-	} catch (cause) {
-		if (!installed) throw cause;
-		onProgress?.("Antigravity CLI update check failed; the verified installed release is ready.");
-		return { kind: "ready" };
-	}
-	if (!installed) await installRuntime(onProgress);
+	if (installedRuntime()) return { kind: "ready" };
+	const update = await checkCliRuntimeUpdate();
+	await installRuntime(onProgress);
 	if (update.pendingVersion) {
 		reportPending(update.pendingVersion, onProgress);
 		return {
@@ -181,19 +179,24 @@ function verifyBinary(file: string): void {
 	if (!stat.isFile() || (stat.mode & 0o077) !== 0 || (stat.mode & 0o100) === 0) {
 		throw new Error("CLI executable is not a private executable regular file");
 	}
-	const hash = crypto.createHash("sha256");
 	const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
 	try {
+		// Any write changes the change time, so an unchanged identity means unchanged content.
+		const opened = fs.fstatSync(fd);
+		const identity = `${file}:${opened.dev}:${opened.ino}:${opened.size}:${opened.mtimeMs}:${opened.ctimeMs}`;
+		if (identity === verifiedExecutable) return;
+		const hash = crypto.createHash("sha256");
 		const buffer = Buffer.alloc(64 * 1024);
 		for (;;) {
 			const bytes = fs.readSync(fd, buffer, 0, buffer.length, null);
 			if (bytes === 0) break;
 			hash.update(buffer.subarray(0, bytes));
 		}
+		if (hash.digest("hex") !== QUALIFIED_CLI_RELEASE.binarySha256) throw new Error("CLI executable SHA-256 mismatch");
+		verifiedExecutable = identity;
 	} finally {
 		fs.closeSync(fd);
 	}
-	if (hash.digest("hex") !== QUALIFIED_CLI_RELEASE.binarySha256) throw new Error("CLI executable SHA-256 mismatch");
 }
 
 function privateDirectory(directory: string): void {

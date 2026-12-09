@@ -51,9 +51,10 @@ describe("CLI updates through the provider facade", () => {
 			updateAvailable: false, approvalPending: false, pendingVersion: "1.5.28", managed: true,
 			launch: { command: binary, source: "managed" },
 		});
-		await expect(ensureAntigravityAcpReady()).resolves.toEqual({
-			kind: "ready-with-pending-release", runningVersion: "1.5.27", pendingVersion: "1.5.28",
-		});
+		fetchMock.mockClear();
+		// Readiness runs on every turn; session start and the update commands report the pending release.
+		await expect(ensureAntigravityAcpReady()).resolves.toEqual({ kind: "ready" });
+		expect(fetchMock).not.toHaveBeenCalled();
 		await expect(updateAntigravityAcpRuntime()).resolves.toEqual({
 			version: "1.5.27", changed: false, binary,
 		});
