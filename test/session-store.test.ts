@@ -41,6 +41,7 @@ const receipt = (count: number): HistoryReceipt => ({
 	digest: `digest-${count}`,
 	instructions: "instructions",
 	boundary: { steps: count * 2, generators: count, executors: count },
+	measured: null,
 	at: count,
 });
 

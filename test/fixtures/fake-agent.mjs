@@ -34,6 +34,9 @@ for await (const line of rl) {
 	if (!line.trim()) continue;
 	const message = JSON.parse(line);
 	if (!("id" in message)) {
+		if (process.env.FAKE_AGENT_LOG_FILE && message.method === "session/cancel") {
+			fs.appendFileSync(process.env.FAKE_AGENT_LOG_FILE, JSON.stringify({ method: message.method }) + "\n");
+		}
 		if (message.method === "session/cancel" && hangingPromptId !== undefined) {
 			send({ jsonrpc: "2.0", id: hangingPromptId, result: { stopReason: "cancelled" } });
 			hangingPromptId = undefined;
@@ -106,6 +109,9 @@ for await (const line of rl) {
 		if (scenario === "exit-after-initialize") {
 			setTimeout(() => process.exit(0), 10);
 		}
+	} else if (method === "logout") {
+		if (scenario === "logout-fail") send({ jsonrpc: "2.0", id, error: { code: -32603, message: "Logout unavailable" } });
+		else send({ jsonrpc: "2.0", id, result: {} });
 	} else if (method === "authenticate") {
 		if (scenario === "headless-auth") {
 			const state = "fake-oauth-state";
@@ -153,7 +159,7 @@ for await (const line of rl) {
 		}
 		// agy writes a conversation store per new session; opt-in, and only under an explicit GEMINI_HOME.
 		const conversations = process.env.FAKE_AGENT_CONVERSATIONS && process.env.GEMINI_HOME?.trim()
-			? path.join(process.env.GEMINI_HOME, "antigravity-acp", "conversations") : undefined;
+			? path.join(process.env.GEMINI_HOME, "pi-antigravity-acp", "conversations") : undefined;
 		const sessionId = conversations && process.env.FAKE_AGENT_CONVERSATIONS !== "uuid" ? "fake-session" : randomUUID();
 		currentSessionId = sessionId;
 		if (conversations) {
@@ -218,7 +224,7 @@ for await (const line of rl) {
 		model = params.modelId;
 		send({ jsonrpc: "2.0", id, result: {} });
 	} else if (method === "session/set_mode") {
-		if (scenario === "set-mode-fails" && params.modeId === "auto_edit") {
+		if (scenario === "set-mode-fails" && params.modeId === "accept-edits") {
 			send({ jsonrpc: "2.0", id, error: { code: -32602, message: "Mode change refused" } });
 			continue;
 		}
@@ -467,6 +473,13 @@ for await (const line of rl) {
 				message: "The input token count (1100000) exceeds the maximum number of tokens allowed (1000000)" } });
 			continue;
 		}
+		if (text.startsWith("usage set ")) {
+			// Reports the given context size, so a test can measure history independently of its text.
+			usageUpdate(Number(text.split(/\s/u)[2]));
+			notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done" } });
+			send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+			continue;
+		}
 		if (text === "usage single") {
 			usageUpdate(1600);
 			notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hello" } });
@@ -549,9 +562,9 @@ function finishBeforePiResult(id) {
 
 function sessionModes(restored = false) {
 	if (scenario === "no-mode-metadata") return undefined;
-	const unavailable = scenario === "no-auto-edit-mode" ? "auto_edit"
+	const unavailable = scenario === "no-auto-edit-mode" ? "accept-edits"
 		: scenario === "no-default-mode" || (restored && scenario === "no-default-on-restore") ? "default" : undefined;
-	return { currentModeId: mode, availableModes: ["default", "auto_edit", "yolo"].filter((id) => id !== unavailable).map((id) => ({ id, name: id })) };
+	return { currentModeId: mode, availableModes: ["default", "accept-edits", "auto"].filter((id) => id !== unavailable).map((id) => ({ id, name: id })) };
 }
 
 function sessionConfigOptions() {
@@ -565,7 +578,7 @@ function sessionConfigOptions() {
 				currentValue: effort, options: ["low", "medium", "high"].map((value) => ({ value, name: value })) }]
 			: []),
 		{ id: "permission-selector", name: "Permissions", category: "mode", type: "select", currentValue: mode,
-			options: ["default", "auto_edit", "yolo"].map((value) => ({ value, name: value })) },
+			options: ["default", "accept-edits", "auto"].map((value) => ({ value, name: value })) },
 	];
 }
 

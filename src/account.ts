@@ -2,7 +2,6 @@ import type { InitializeResponse } from "@agentclientprotocol/sdk/unstable";
 
 import {
 	inspectAntigravityAuth,
-	removeConversation,
 	type AntigravityAuthHealth,
 } from "./acp/antigravity.js";
 import type { AntigravityAcpConnection, AntigravityConnectionOptions } from "./acp/connection.js";
@@ -11,11 +10,10 @@ import { HeadlessOAuthRelay, shouldUseHeadlessOAuth } from "./acp/headless-oauth
 import { ACCOUNT_SESSION_OPTIONS } from "./acp/native-tools.js";
 import { sessionModels, type AcpModelInfo } from "./acp/session-state.js";
 import { ensureAntigravityAcpReady } from "./acp/setup.js";
-import { parseUsageQuota, type AntigravityQuotaSnapshot } from "./acp/usage-quota.js";
+import { parseCliUsageQuota, type AntigravityQuotaSnapshot } from "./acp/usage-quota.js";
 import { MANAGED_AUTH_MARKER } from "./constants.js";
 
 const QUOTA_CACHE_MS = 60_000;
-const QUOTA_TIMEOUT_MS = 30_000;
 
 export interface ManualGoogleLoginInteraction {
 	showAuthorizationUrl: (url: string, instructions: string) => void;
@@ -30,9 +28,10 @@ export interface AccountHost {
 	assertActive(): void;
 	assertEpoch(epoch: number): void;
 	createConnection(options: AntigravityConnectionOptions): AntigravityAcpConnection;
+	readUsage(): Promise<string>;
 }
 
-/** Discovery, quota, login and credential checks, each in its own short-lived ACP process. */
+/** Account operations use short-lived native CLI processes, separate from conversations. */
 export class AntigravityAccount {
 	private quotaCache: AntigravityQuotaSnapshot | undefined;
 	private quotaInFlight: { epoch: number; snapshot: Promise<AntigravityQuotaSnapshot> } | undefined;
@@ -65,7 +64,7 @@ export class AntigravityAccount {
 		}
 	}
 
-	/** Live quota from agy's own `/usage`, which answers without model inference. */
+	/** Returns cached quota from the native CLI usage command without model inference. */
 	async quota(apiKey: string | undefined, signal?: AbortSignal): Promise<AntigravityQuotaSnapshot> {
 		this.host.assertActive();
 		if (signal?.aborted) throw abortError();
@@ -93,42 +92,30 @@ export class AntigravityAccount {
 		});
 	}
 
-	/**
-	 * Reads the quota without the cache. Uses a separate short-lived process, never a user's warm
-	 * session, so `/usage` cannot race user turns.
-	 */
-	async readQuota(apiKey: string | undefined): Promise<AntigravityQuotaSnapshot> {
+	/** Reads uncached native usage using the CLI's cached sign-in. */
+	async readQuota(_apiKey: string | undefined): Promise<AntigravityQuotaSnapshot> {
 		this.host.assertActive();
 		const epoch = this.host.epoch();
 		if (this.host.ensureAgent) await ensureAntigravityAcpReady();
 		this.host.assertEpoch(epoch);
-		let sessionId: string | undefined;
-		let text = "";
-		const cwd = process.cwd();
-		const connection = this.host.createConnection({
-			cwd,
-			promptIdleTimeoutMs: QUOTA_TIMEOUT_MS,
-			handlers: {
-				onUpdate: ({ sessionId: id, update }) => {
-					if (id === sessionId && update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") text += update.content.text;
-				},
-				onPermission: async () => ({ outcome: { outcome: "cancelled" } }),
-			},
-		});
+		const text = await this.host.readUsage();
+		this.host.assertEpoch(epoch);
+		return parseCliUsageQuota(text);
+	}
+
+	async logout(): Promise<void> {
+		this.host.assertActive();
+		const epoch = this.host.epoch();
+		if (this.host.ensureAgent) await ensureAntigravityAcpReady();
+		this.host.assertEpoch(epoch);
+		const connection = this.host.createConnection({ cwd: process.cwd() });
 		try {
-			const initialize = await connection.initialize();
+			await connection.initialize();
 			this.host.assertEpoch(epoch);
-			await authenticateForCredential(connection, initialize, apiKey);
+			await connection.logout();
 			this.host.assertEpoch(epoch);
-			sessionId = (await connection.newSession(cwd, undefined, [], ACCOUNT_SESSION_OPTIONS)).sessionId;
-			this.host.assertEpoch(epoch);
-			// agy answers a bare "/usage" text block itself: no model turn, no quota spent.
-			await connection.prompt({ sessionId, prompt: [{ type: "text", text: "/usage" }] });
-			return parseUsageQuota(text);
 		} finally {
 			await connection.close();
-			// agy keeps no index and offers no delete RPC; remove the files only once the process is gone (close() can give up on a process that ignored SIGKILL).
-			if (sessionId && !connection.process.alive) removeConversation(sessionId);
 		}
 	}
 
@@ -222,7 +209,7 @@ export async function authenticateForCredential(
 }
 
 function hasUsableLocalAuth(health: AntigravityAuthHealth): boolean {
-	return health.status === "api-key-env" || health.status === "oauth-refreshable";
+	return health.status === "api-key-env" || health.status === "oauth-cached";
 }
 
 /** Shows the Google authorization URL and forwards the pasted callback, unless saved credentials finish first. */

@@ -17,7 +17,7 @@ import {
 	STEP_STATUS,
 	STEP_TYPE,
 } from "./native-contract.js";
-import { ProtoWriter, rewriteFields, type FieldTree } from "./native-wire.js";
+import { collectFields, ProtoWriter, rewriteFields, type FieldTree } from "./native-wire.js";
 
 /** Row counts of the three indexed native tables at a verified history boundary. */
 export interface NativeBoundary {
@@ -57,6 +57,12 @@ export interface SourceInspection {
 	copyLimit: number;
 }
 
+/** The selected CLI agent as persisted by an empty, owned bootstrap conversation. */
+export interface NativeAgentConfiguration {
+	agentScript: Uint8Array;
+	staticConfig: Uint8Array;
+}
+
 export interface MaterializeRequest {
 	destinationId: string;
 	cwd: string;
@@ -71,6 +77,8 @@ const STEP_IDENTITY: FieldTree = {
 	[FIELD.step.metadata]: { [FIELD.stepMetadata.sourceTrajectoryStepInfo]: { [FIELD.sourceTrajectoryStepInfo.trajectoryId]: true, [FIELD.sourceTrajectoryStepInfo.cascadeId]: true } },
 	[FIELD.step.mcpTool]: { [FIELD.mcpTool.resultUri]: true },
 	[FIELD.step.viewFile]: { [FIELD.viewFile.absolutePathUri]: true },
+	[FIELD.step.systemMessage]: { [FIELD.systemMessage.agentMessage]: { [FIELD.agentMessage.recipient]: true } },
+	[FIELD.step.generic]: { [FIELD.generic.result]: { [FIELD.genericResult.fullOutputUri]: true } },
 };
 const METADATA_IDENTITY: FieldTree = {
 	[FIELD.stepMetadata.sourceTrajectoryStepInfo]: { [FIELD.sourceTrajectoryStepInfo.trajectoryId]: true, [FIELD.sourceTrajectoryStepInfo.cascadeId]: true },
@@ -92,6 +100,10 @@ const STEP_CONTENT: FieldTree = {
 	},
 	[FIELD.step.mcpTool]: { [FIELD.mcpTool.toolCall]: ARGUMENTS, [FIELD.mcpTool.resultString]: true },
 	[FIELD.step.viewFile]: { [FIELD.viewFile.content]: true, [FIELD.viewFile.rawContent]: true },
+	[FIELD.step.generic]: {
+		[FIELD.generic.args]: { [FIELD.genericArgs.value]: true },
+		[FIELD.generic.result]: { [FIELD.genericResult.result]: true, [FIELD.genericResult.resultStruct]: true, [FIELD.genericResult.resultValue]: true, [FIELD.genericResult.media]: true },
+	},
 };
 const TRAJECTORY_IDENTITY: FieldTree = { [FIELD.trajectoryMetadata.rootConversationId]: true };
 const OTHER_STEP_BLOBS = ["error_details", "permissions", "task_details", "render_info"] as const;
@@ -140,14 +152,28 @@ export class NativeHistoryStore {
 		const copy = new DatabaseSync(snapshot, { readOnly: true });
 		try {
 			const boundary = readBoundary(copy);
-			return { boundary, copyLimit: Math.min(copyLimit(copy, id, this.brain), this.subagentLimit(id)) };
+			return { boundary, copyLimit: Math.min(copyLimit(copy, sourceIdentity(copy, id), this.brain), this.subagentLimit(id)) };
 		} finally {
 			copy.close();
 			fs.rmSync(snapshot, { force: true });
 		}
 	}
 
-	async materialize(request: MaterializeRequest): Promise<void> {
+	/** Reads agent configuration after its bootstrap writer has stopped. */
+	agentConfiguration(id: string): NativeAgentConfiguration {
+		const db = this.openSource(id);
+		try {
+			const data = blob(db.prepare("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").get()?.data);
+			const read = (field: number): Uint8Array => {
+				const values = collectFields(data, { [field]: true });
+				if (values.length !== 1 || values[0]!.value.length === 0) throw new AntigravityAcpError("history_unsupported", "The CLI did not persist its selected agent configuration");
+				return values[0]!.value;
+			};
+			return { agentScript: read(FIELD.trajectoryMetadata.agentScript), staticConfig: read(FIELD.trajectoryMetadata.staticConfig) };
+		} finally { db.close(); }
+	}
+
+	async materialize(request: MaterializeRequest, configuration: NativeAgentConfiguration | null = null): Promise<void> {
 		const { destinationId: id } = request;
 		if (!UUID.test(id)) throw new AntigravityAcpError("history_conflict", "Native destination identity is not a UUID");
 		if (["", "-wal", "-shm"].some((suffix) => fs.existsSync(this.databasePath(id) + suffix)) ||
@@ -171,6 +197,7 @@ export class NativeHistoryStore {
 				createEmpty(staging, id, request.cwd);
 			}
 			appendRecords(staging, id, next, request.records);
+			if (configuration) writeAgentConfiguration(staging, configuration);
 			fs.linkSync(staging, this.databasePath(id));
 			published = true;
 		} catch (error) {
@@ -201,13 +228,15 @@ export class NativeHistoryStore {
 			if (remaining.steps !== boundary.steps || remaining.generators !== boundary.generators || remaining.executors !== boundary.executors) {
 				throw new AntigravityAcpError("history_unavailable", "Native source no longer contains the verified history boundary");
 			}
-			if (copyLimit(db, sourceId, this.brain) < boundary.steps) {
+			const identity = sourceIdentity(db, sourceId);
+			if (!identity) throw new AntigravityAcpError("history_unsupported", "Native source has an unexpected trajectory identity");
+			if (copyLimit(db, identity, this.brain) < boundary.steps) {
 				throw new AntigravityAcpError("history_unavailable", "Native source prefix contains records that cannot be relocated");
 			}
 			const meta = db.prepare("UPDATE trajectory_meta SET trajectory_id = ?, cascade_id = ? WHERE trajectory_id = ? AND cascade_id = ?")
-				.run(id, id, sourceId, sourceId);
+				.run(id, id, identity.trajectoryId, identity.cascadeId);
 			if (meta.changes !== 1) throw new AntigravityAcpError("history_unsupported", "Native source has an unexpected trajectory identity");
-			const relocate = this.identityRewrite(sourceId, id);
+			const relocate = this.identityRewrite(identity, id);
 			const update = db.prepare("UPDATE steps SET metadata = ?, step_payload = ? WHERE idx = ?");
 			for (const row of db.prepare("SELECT idx, metadata, step_payload FROM steps ORDER BY idx").all()) {
 				const metadata = row.metadata instanceof Uint8Array ? rewriteFields(row.metadata, METADATA_IDENTITY, relocate) : row.metadata;
@@ -218,7 +247,7 @@ export class NativeHistoryStore {
 				db.prepare("UPDATE trajectory_metadata_blob SET data = ? WHERE id = ?")
 					.run(rewriteFields(blob(row.data), TRAJECTORY_IDENTITY, relocate), String(row.id));
 			}
-			if (residualStep(db, sourceId) !== undefined || residualTrajectory(db, sourceId)) {
+			if (residualStep(db, identity) !== undefined || residualTrajectory(db, identity)) {
 				throw new AntigravityAcpError("history_unsupported", "Native prefix retains its source identity after relocation");
 			}
 			db.exec("COMMIT");
@@ -232,9 +261,9 @@ export class NativeHistoryStore {
 	}
 
 	/** Rewrites typed identity fields and copies referenced artifact files into the destination's own directory. */
-	private identityRewrite(sourceId: string, id: string) {
-		const sourceBytes = Buffer.from(sourceId);
-		const sourceBrain = path.join(this.brain, sourceId);
+	private identityRewrite(identity: SourceIdentity, id: string) {
+		const sourceBytes = [Buffer.from(identity.trajectoryId), Buffer.from(identity.cascadeId)];
+		const sourceBrain = path.join(this.brain, identity.cascadeId);
 		// The destination directory is new, so a file already present was copied for an earlier step.
 		const copied = new Set<string>();
 		return (fieldPath: readonly number[], value: Uint8Array): Uint8Array | undefined => {
@@ -249,7 +278,7 @@ export class NativeHistoryStore {
 				}
 				return Buffer.from(pathToFileURL(target).href);
 			}
-			return Buffer.from(value).equals(sourceBytes) ? Buffer.from(id) : undefined;
+			return sourceBytes.some((bytes) => Buffer.from(value).equals(bytes)) ? Buffer.from(id) : undefined;
 		};
 	}
 
@@ -291,24 +320,22 @@ function readBoundary(db: DatabaseSync): NativeBoundary {
 }
 
 /** First step that cannot be copied into an independent conversation; the step count when all can. */
-function copyLimit(db: DatabaseSync, sourceId: string, brain: string): number {
-	const trajectories = db.prepare("SELECT trajectory_id, cascade_id, trajectory_type FROM trajectory_meta").all();
-	const root = trajectories.length === 1 && trajectories[0]!.trajectory_id === sourceId &&
-		trajectories[0]!.cascade_id === sourceId && Number(trajectories[0]!.trajectory_type) === ROOT_TRAJECTORY_TYPE;
+function copyLimit(db: DatabaseSync, identity: SourceIdentity | undefined, brain: string): number {
 	const nested = ["parent_references", "battle_mode_infos"]
 		.some((table) => Number(db.prepare(`SELECT count(*) AS rows FROM ${table}`).get()!.rows) > 0);
-	if (!root || nested) return 0;
-	const sourceBrain = path.join(brain, sourceId);
+	if (!identity || nested) return 0;
+	const sourceBrain = path.join(brain, identity.cascadeId);
 	const relocate = (fieldPath: readonly number[], value: Uint8Array): Uint8Array | undefined => {
 		if (isFileReference(fieldPath)) {
 			const relative = brainRelative(Buffer.from(value).toString("utf8"), sourceBrain);
 			return relative !== undefined && regularFile(path.join(sourceBrain, relative)) ? Buffer.from("relocated") : undefined;
 		}
-		return Buffer.from(value).toString("utf8") === sourceId ? Buffer.from("relocated") : undefined;
+		const text = Buffer.from(value).toString("utf8");
+		return text === identity.trajectoryId || text === identity.cascadeId ? Buffer.from("relocated") : undefined;
 	};
 	const metadataBlob = db.prepare("SELECT data FROM trajectory_metadata_blob").all()
 		.map((row) => rewriteFields(blob(row.data), TRAJECTORY_IDENTITY, relocate));
-	if (metadataBlob.some((bytes) => containsIdentity(bytes, sourceId))) return 0;
+	if (metadataBlob.some((bytes) => containsSourceIdentity(bytes, identity))) return 0;
 	const rows = db.prepare(`SELECT idx, step_type, metadata, step_payload, ${OTHER_STEP_BLOBS.join(", ")} FROM steps ORDER BY idx`).all();
 	for (const row of rows) {
 		const index = Number(row.idx);
@@ -318,19 +345,19 @@ function copyLimit(db: DatabaseSync, sourceId: string, brain: string): number {
 			: undefined;
 		const payload = withoutContent(rewriteFields(blob(row.step_payload), STEP_IDENTITY, relocate), STEP_CONTENT);
 		const others = OTHER_STEP_BLOBS.map((column) => row[column]).filter((value) => value instanceof Uint8Array);
-		if ([metadata, payload, ...others].some((bytes) => bytes !== undefined && containsIdentity(bytes, sourceId))) return index;
+		if ([metadata, payload, ...others].some((bytes) => bytes !== undefined && containsSourceIdentity(bytes, identity))) return index;
 	}
 	return rows.length;
 }
 
-function residualStep(db: DatabaseSync, sourceId: string): number | undefined {
+function residualStep(db: DatabaseSync, identity: SourceIdentity): number | undefined {
 	for (const row of db.prepare(`SELECT idx, metadata, step_payload, ${OTHER_STEP_BLOBS.join(", ")} FROM steps ORDER BY idx`).all()) {
 		const blobs = [
 			row.metadata instanceof Uint8Array ? withoutContent(row.metadata, METADATA_CONTENT) : undefined,
 			withoutContent(blob(row.step_payload), STEP_CONTENT),
 			...OTHER_STEP_BLOBS.map((column) => row[column]),
 		];
-		if (blobs.some((value) => value instanceof Uint8Array && containsIdentity(value, sourceId))) return Number(row.idx);
+		if (blobs.some((value) => value instanceof Uint8Array && containsSourceIdentity(value, identity))) return Number(row.idx);
 	}
 	return undefined;
 }
@@ -342,14 +369,33 @@ function withoutContent(bytes: Uint8Array, content: FieldTree): Uint8Array {
 
 function isFileReference(fieldPath: readonly number[]): boolean {
 	const [message, field] = fieldPath;
-	return fieldPath.length === 2 && (
+	return (fieldPath.length === 2 && (
 		(message === FIELD.step.mcpTool && field === FIELD.mcpTool.resultUri) ||
 		(message === FIELD.step.viewFile && field === FIELD.viewFile.absolutePathUri)
-	);
+	)) || (fieldPath.length === 3 && message === FIELD.step.generic && field === FIELD.generic.result && fieldPath[2] === FIELD.genericResult.fullOutputUri);
 }
 
-function residualTrajectory(db: DatabaseSync, sourceId: string): boolean {
-	return db.prepare("SELECT data FROM trajectory_metadata_blob").all().some((row) => containsIdentity(blob(row.data), sourceId));
+function residualTrajectory(db: DatabaseSync, identity: SourceIdentity): boolean {
+	return db.prepare("SELECT data FROM trajectory_metadata_blob").all().some((row) => containsSourceIdentity(blob(row.data), identity));
+}
+
+interface SourceIdentity {
+	trajectoryId: string;
+	cascadeId: string;
+}
+
+const ROOT_IDENTITY = Type.Object({ trajectory_id: Type.String({ pattern: UUID.source }), cascade_id: Type.String({ pattern: UUID.source }), trajectory_type: Type.Literal(ROOT_TRAJECTORY_TYPE) });
+
+/** The CLI stores the trajectory ID and its owning conversation ID separately. */
+function sourceIdentity(db: DatabaseSync, conversationId: string): SourceIdentity | undefined {
+	const rows = db.prepare("SELECT trajectory_id, cascade_id, trajectory_type FROM trajectory_meta").all();
+	const row = rows[0];
+	if (rows.length !== 1 || !Value.Check(ROOT_IDENTITY, row) || row.cascade_id !== conversationId) return undefined;
+	return { trajectoryId: row.trajectory_id, cascadeId: row.cascade_id };
+}
+
+function containsSourceIdentity(bytes: Uint8Array, identity: SourceIdentity): boolean {
+	return containsIdentity(bytes, identity.trajectoryId) || containsIdentity(bytes, identity.cascadeId);
 }
 
 /** Matches the identity in its hyphenated and compact spellings. */
@@ -363,8 +409,24 @@ function brainRelative(uri: string, sourceBrain: string): string | undefined {
 	if (!URL.canParse(uri)) return undefined;
 	const url = new URL(uri);
 	if (url.protocol !== "file:" || url.host !== "") return undefined;
-	const relative = path.relative(sourceBrain, path.resolve(fileURLToPath(url)));
-	return relative && !relative.startsWith("..") && !path.isAbsolute(relative) ? relative : undefined;
+	const file = fileURLToPath(url);
+	// Runtime file URIs can name the supervisor's temporary symlink view of this same store.
+	const namespace = path.join(path.basename(path.dirname(path.dirname(sourceBrain))), "brain", path.basename(sourceBrain)) + path.sep;
+	const marker = path.sep + namespace;
+	const at = file.lastIndexOf(marker);
+	if (at === -1) return undefined;
+	const relative = file.slice(at + marker.length);
+	if (!relative || path.isAbsolute(relative) || relative.startsWith("..")) return undefined;
+	try {
+		const actual = fs.realpathSync(path.join(sourceBrain, relative));
+		const root = fs.realpathSync(sourceBrain);
+		const resolved = path.relative(root, actual);
+		if (resolved.startsWith("..") || path.isAbsolute(resolved)) return undefined;
+		return relative;
+	} catch (error) {
+		if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) return undefined;
+		throw error;
+	}
 }
 
 function regularFile(file: string): boolean {
@@ -512,4 +574,21 @@ function writeMedia(writer: ProtoWriter, field: number, images: readonly ImportI
 			.bytes(FIELD.media.inlineData, Buffer.from(image.data, "base64"))
 			.finish());
 	}
+}
+
+/** Replaces configuration fields while retaining every other trajectory-metadata field. */
+function writeAgentConfiguration(file: string, configuration: NativeAgentConfiguration): void {
+	const db = new DatabaseSync(file);
+	try {
+		const row = db.prepare("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").get()!;
+		const fields = new Map<number, Uint8Array>([[FIELD.trajectoryMetadata.agentScript, configuration.agentScript], [FIELD.trajectoryMetadata.staticConfig, configuration.staticConfig]]);
+		const missing = new Map(fields);
+		const data = rewriteFields(blob(row.data), { [FIELD.trajectoryMetadata.agentScript]: true, [FIELD.trajectoryMetadata.staticConfig]: true }, ([field]) => {
+			missing.delete(field!);
+			return fields.get(field!);
+		});
+		const appended = new ProtoWriter();
+		for (const [field, value] of missing) appended.bytes(field, value);
+		db.prepare("UPDATE trajectory_metadata_blob SET data = ? WHERE id = 'main'").run(Buffer.concat([data, appended.finish()]));
+	} finally { db.close(); }
 }

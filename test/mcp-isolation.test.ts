@@ -14,7 +14,7 @@ describe("ACP MCP configuration isolation", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-mcp-isolation-test-"));
 		const home = path.join(root, mode === "default" ? ".gemini" : "custom-gemini");
 		const config = path.join(home, "config");
-		const state = path.join(home, "antigravity-acp");
+		const state = path.join(home, "pi-antigravity-acp");
 		fs.mkdirSync(config, { recursive: true });
 		fs.mkdirSync(state);
 		const mcp = JSON.stringify({ mcpServers: { linear: { url: "https://mcp.linear.app/mcp" } } });
@@ -33,7 +33,8 @@ describe("ACP MCP configuration isolation", () => {
 			const reported: { home: string; mcp: boolean; settings: string; hooks: string; rules: string } = JSON.parse(line);
 			expect(reported.mcp).toBe(false);
 			expect(reported.settings).toBe(fs.readFileSync(path.join(state, "settings.json"), "utf8"));
-			expect(reported.hooks).toBe("{}");
+			expect(reported.hooks).toContain("manage_task");
+			expect(fs.readFileSync(path.join(config, "hooks.json"), "utf8")).toBe("{}");
 			expect(reported.rules).toBe("Shared instructions");
 			expect(fs.readFileSync(path.join(state, "session-marker"), "utf8")).toBe("saved");
 			await child.close();

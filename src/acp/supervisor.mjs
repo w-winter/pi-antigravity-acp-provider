@@ -2,12 +2,13 @@
 
 import { spawn } from "node:child_process";
 
-import { isolatedGeminiEnvironment } from "./gemini-home.mjs";
+import { isolatedGeminiEnvironment, nativeToolsPolicy } from "./gemini-home.mjs";
 
 // Retain the proxy, TLS and credential environment prepared by AntigravityProcess.
 
 const forwarded = process.argv.slice(2);
-const genericCommand = forwarded[0] === "--command";
+const cliCommand = forwarded[0] === "--cli";
+const genericCommand = cliCommand || forwarded[0] === "--command";
 if (genericCommand) forwarded.shift();
 const [entryOrCommand, ...forwardedArgs] = forwarded;
 if (!entryOrCommand) {
@@ -18,13 +19,20 @@ const agentCommand = genericCommand ? entryOrCommand : process.execPath;
 const agentArgs = genericCommand ? forwardedArgs : [entryOrCommand, ...forwardedArgs];
 
 const parentPid = process.ppid;
+const env = isolatedGeminiEnvironment(process.env);
+if (cliCommand) {
+	agentArgs.push("--gemini-dir", env.GEMINI_HOME);
+	// An agy agent without a tools list gets a reduced built-in toolset, so only "none" selects the private agent.
+	if (nativeToolsPolicy(env) === "none") agentArgs.push("--agent", "pi-client");
+	if (env.PI_ANTIGRAVITY_PERMISSION_MODE === "yolo") agentArgs.push("--dangerously-skip-permissions");
+}
 const agent = spawn(agentCommand, agentArgs, {
 	stdio: ["pipe", "pipe", "pipe"],
 	shell: false,
 	windowsHide: true,
 	// Give Antigravity and every tool it starts a group separate from the watchdog.
 	detached: process.platform !== "win32",
-	env: isolatedGeminiEnvironment(process.env),
+	env,
 });
 
 let shuttingDown = false;

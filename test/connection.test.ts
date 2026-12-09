@@ -155,7 +155,7 @@ describe("AntigravityAcpConnection", () => {
 
 	it("uses stable grouped config options for discovery, model/mode selection and restoration", async () => {
 		const connection = new AntigravityAcpConnection({
-			cwd: path.dirname(fakeAgent), command: process.execPath, args: [fakeAgent, "config-options"],
+			cwd: path.dirname(fakeAgent), command: process.execPath, args: [fakeAgent, "config-options"], permissionMode: "yolo",
 		});
 		try {
 			const session = await connection.newSession(process.cwd());
@@ -165,10 +165,10 @@ describe("AntigravityAcpConnection", () => {
 			]);
 			await connection.setModel(session.sessionId, "gemini-test");
 			await connection.setMode(session.sessionId, "yolo");
-			const resumed = await connection.resumeSession(session.sessionId, process.cwd(), [], { disabledTools: [] });
+			const resumed = await connection.resumeSession(session.sessionId, process.cwd(), [], {});
 			expect(sessionModels(resumed)?.currentModelId).toBe("gemini-test");
 			expect(sessionModes(resumed)?.currentModeId).toBe("yolo");
-			const loaded = await connection.loadSession(session.sessionId, process.cwd(), [], { disabledTools: [] });
+			const loaded = await connection.loadSession(session.sessionId, process.cwd(), [], {});
 			expect(sessionModels(loaded)?.currentModelId).toBe("gemini-test");
 		} finally {
 			await connection.close();
@@ -213,7 +213,7 @@ describe("AntigravityAcpConnection", () => {
 		try {
 			const session = await connection.newSession(process.cwd());
 			await connection.setModel(session.sessionId, "gemini-test-high");
-			const resumed = await connection.resumeSession(session.sessionId, process.cwd(), [], { disabledTools: [] });
+			const resumed = await connection.resumeSession(session.sessionId, process.cwd(), [], {});
 			expect(sessionModels(resumed)?.currentModelId).toBe("gemini-test-high");
 		} finally {
 			await connection.close();

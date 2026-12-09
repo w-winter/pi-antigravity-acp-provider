@@ -20,6 +20,8 @@ import {
 import { PACKAGE_VERSION } from "../constants.js";
 import { boundedNdjsonStream } from "./bounded-stream.js";
 import { abortError, AntigravityAcpError, redact } from "./errors.js";
+import { cliModeFor, normalizeCliPolicy } from "./cli-policy.js";
+import type { PermissionMode } from "../config.js";
 import type { AntigravitySessionOptions } from "./native-tools.js";
 import { AntigravityProcess, type AntigravityProcessOptions } from "./process.js";
 import { PromptWatchdog } from "./prompt-watchdog.js";
@@ -29,11 +31,14 @@ import {
 	findSessionSelector,
 	splitSessionModelId,
 	type AcpNewSessionResponse,
-	type SessionSelectorCategory,
 	type SessionState,
 } from "./session-state.js";
 
 const DEFAULT_OPERATION_TIMEOUT_MS = 120_000;
+
+type SessionSelection =
+	| { category: "model" | "thought_level"; value: string }
+	| { category: "mode"; value: string };
 
 export interface AntigravityConnectionHandlers {
 	onUpdate?: (notification: SessionNotification) => void | Promise<void>;
@@ -56,6 +61,7 @@ export class AntigravityAcpConnection {
 	readonly initialized: Promise<InitializeResponse>;
 	private readonly connection: ClientConnection;
 	private readonly operationTimeoutMs: number;
+	private readonly processPolicy: PermissionMode;
 	private readonly promptIdleTimeoutMs: number;
 	private readonly promptWorkIdleTimeoutMs: number;
 	private readonly watchdogs = new Map<string, PromptWatchdog>();
@@ -68,6 +74,7 @@ export class AntigravityAcpConnection {
 
 	constructor(options: AntigravityConnectionOptions) {
 		this.handlers = options.handlers ?? {};
+		this.processPolicy = options.permissionMode ?? "default";
 		this.operationTimeoutMs = options.operationTimeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS;
 		this.promptIdleTimeoutMs = options.promptIdleTimeoutMs ?? 10 * 60_000;
 		this.promptWorkIdleTimeoutMs = options.promptWorkIdleTimeoutMs ?? 60 * 60_000;
@@ -124,7 +131,7 @@ export class AntigravityAcpConnection {
 				} else if (notification.update.sessionUpdate === "current_mode_update") {
 					const state = this.getSessionState(notification.sessionId);
 					if (state.modes) this.sessions.set(notification.sessionId, {
-						...state, modes: { ...state.modes, currentModeId: notification.update.currentModeId },
+						...state, modes: { ...state.modes, currentModeId: normalizeCliPolicy({ modes: { currentModeId: notification.update.currentModeId, availableModes: [] } }, this.processPolicy).modes!.currentModeId },
 					});
 				}
 				await this.handlers.onUpdate?.(notification);
@@ -166,6 +173,12 @@ export class AntigravityAcpConnection {
 		return response;
 	}
 
+	/** Logs out through the runtime credential service; no credential files are managed by Pi. */
+	async logout(): Promise<void> {
+		await this.initialize();
+		await this.connection.agent.request(methods.agent.logout, {});
+	}
+
 	async authenticate(
 		request: AuthenticateRequest,
 		signal?: AbortSignal,
@@ -199,7 +212,7 @@ export class AntigravityAcpConnection {
 		if (typeof response?.sessionId !== "string" || !response.sessionId) {
 			throw new AntigravityAcpError("protocol", "Invalid ACP new-session response");
 		}
-		const session = { ...response, ...decodeSessionState(response) };
+		const session = { ...response, ...normalizeCliPolicy(decodeSessionState(response), this.processPolicy) };
 		this.sessions.set(session.sessionId, session);
 		return session;
 	}
@@ -254,11 +267,11 @@ export class AntigravityAcpConnection {
 		const split = splitSessionModelId(state, modelId);
 		if (split) {
 			const baseConfirmed = findSessionSelector(state, "model")?.currentValue === split.base ||
-				await this.applySelector(sessionId, "model", split.base, signal);
+				await this.applySelector(sessionId, { category: "model", value: split.base }, signal);
 			if (baseConfirmed) {
 				// Changing the base may replace the effort selector. Require a fresh
 				// confirmation; never report a partially applied selection as success.
-				if (!await this.applySelector(sessionId, "thought_level", split.effort, signal)) {
+				if (!await this.applySelector(sessionId, { category: "thought_level", value: split.effort }, signal)) {
 					throw new AntigravityAcpError("protocol", "Antigravity did not confirm the requested thought_level selection");
 				}
 				if (findSessionSelector(this.getSessionState(sessionId), "model")?.currentValue !== split.base) {
@@ -267,7 +280,7 @@ export class AntigravityAcpConnection {
 				return;
 			}
 		}
-		if (await this.applySelector(sessionId, "model", modelId, signal)) return;
+		if (await this.applySelector(sessionId, { category: "model", value: modelId }, signal)) return;
 		// Older official Antigravity builds still implement this removed draft
 		// method. Preserve its classified auth/transport errors and their causes.
 		await this.withAbort(
@@ -282,10 +295,10 @@ export class AntigravityAcpConnection {
 
 	async setMode(sessionId: string, modeId: string, signal?: AbortSignal): Promise<void> {
 		await this.initialize(signal);
-		if (await this.setSelector(sessionId, "mode", modeId, signal)) return;
+		if (await this.setSelector(sessionId, { category: "mode", value: modeId }, signal)) return;
 		await this.withAbort(
 			this.withDeadline(
-				this.connection.agent.request(methods.agent.session.setMode, { sessionId, modeId }),
+				this.connection.agent.request(methods.agent.session.setMode, { sessionId, modeId: cliModeFor(modeId) }),
 				this.operationTimeoutMs,
 				"session/set_mode",
 			),
@@ -356,19 +369,20 @@ export class AntigravityAcpConnection {
 	}
 
 	private updateSessionState(sessionId: string, response: unknown): SessionState {
-		const state = { ...this.sessions.get(sessionId), ...decodeSessionState(response) };
+		const decoded = normalizeCliPolicy(decodeSessionState(response), this.processPolicy);
+		const state = { ...this.sessions.get(sessionId), ...decoded };
 		this.sessions.set(sessionId, state);
 		return state;
 	}
 
 	private async setSelector(
 		sessionId: string,
-		category: SessionSelectorCategory,
-		value: string,
+		selection: SessionSelection,
 		signal?: AbortSignal,
 	): Promise<boolean> {
+		const { category, value } = selection;
 		if (!findSessionSelector(this.getSessionState(sessionId), category)) return false;
-		if (await this.applySelector(sessionId, category, value, signal)) return true;
+		if (await this.applySelector(sessionId, selection, signal)) return true;
 		throw new AntigravityAcpError("protocol", `Antigravity did not confirm the requested ${category} selection`);
 	}
 
@@ -376,15 +390,15 @@ export class AntigravityAcpConnection {
 	 * Real request failures must propagate without being treated as mismatches. */
 	private async applySelector(
 		sessionId: string,
-		category: SessionSelectorCategory,
-		value: string,
+		selection: SessionSelection,
 		signal?: AbortSignal,
 	): Promise<boolean> {
+		const { category, value } = selection;
 		const selector = findSessionSelector(this.sessions.get(sessionId) ?? {}, category);
 		if (!selector) return false;
 		const response = await this.withAbort(
 			this.withDeadline(
-				this.connection.agent.request(methods.agent.session.setConfigOption, { sessionId, configId: selector.id, value }),
+				this.connection.agent.request(methods.agent.session.setConfigOption, { sessionId, configId: selector.id, value: selection.category === "mode" ? cliModeFor(selection.value) : value }),
 				this.operationTimeoutMs,
 				"session/set_config_option",
 			),

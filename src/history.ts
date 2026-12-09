@@ -15,6 +15,7 @@ import type { ImportCall, ImportImage, ImportRecord } from "./acp/native-history
 import { PERMISSION_TOOL_NAME } from "./constants.js";
 import { mcpToolName } from "./mcp/bridge.js";
 import { currentSystemInstructions } from "./stream/context.js";
+import type { NativeToolsMode } from "./config.js";
 
 /** A model-visible conversation message; system messages carry instructions and are tracked separately. */
 export type ConversationMessage = UserMessage | AssistantMessage | ToolResultMessage;
@@ -33,8 +34,8 @@ export function conversationMessages(context: Context): ConversationMessage[] {
 	return context.messages.filter((message): message is ConversationMessage => message.role !== "system");
 }
 
-export function instructionsDigest(context: Context): string {
-	return createHash("sha256").update(currentSystemInstructions(context)).digest("hex");
+export function instructionsDigest(context: Context, nativeTools: NativeToolsMode): string {
+	return createHash("sha256").update(nativeTools).update("\n").update(currentSystemInstructions(context)).digest("hex");
 }
 
 export function partitionRequest(messages: readonly ConversationMessage[]): RequestInput {

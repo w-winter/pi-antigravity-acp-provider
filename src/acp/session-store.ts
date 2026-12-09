@@ -27,6 +27,13 @@ export interface GenerationRecord {
 }
 
 /** Verified correspondence between a Pi history prefix and a native history boundary. */
+/** Antigravity's own token count for the native history that holds the first `count` Pi messages. */
+export interface ContextMeasurement {
+	/** `usage_update.used` of the inference that produced message `count - 1`. */
+	tokens: number;
+	count: number;
+}
+
 export interface HistoryReceipt {
 	/** Number of Pi conversation messages the native history holds. */
 	count: number;
@@ -35,6 +42,8 @@ export interface HistoryReceipt {
 	/** Digest of the Pi instructions most recently sent into this native history, or null if none were. */
 	instructions: string | null;
 	boundary: NativeBoundary;
+	/** Latest measurement of this native history, covering at most `count` messages; null before any inference reported one. */
+	measured: ContextMeasurement | null;
 	at: number;
 }
 
@@ -182,6 +191,7 @@ const RECEIPT = Type.Object({
 	digest: Type.String(),
 	instructions: Type.Union([Type.String(), Type.Null()]),
 	boundary: Type.Object({ steps: COUNT, generators: COUNT, executors: COUNT }),
+	measured: Type.Union([Type.Object({ tokens: COUNT, count: COUNT }), Type.Null()]),
 	at: Type.Number(),
 });
 

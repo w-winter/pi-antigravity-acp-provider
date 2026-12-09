@@ -8,6 +8,8 @@ export type AntigravityAcpErrorCode =
 	| "timeout"
 	| "process_exit"
 	| "invalid_input"
+	/** The request would take the native conversation past the reported context window, where Antigravity compacts. */
+	| "context_overflow"
 	/** The runtime, storage contract or a required record type is not qualified for history reconstruction. */
 	| "history_unsupported"
 	/** Selected Pi history or a required native dependency cannot be recovered or verified. */

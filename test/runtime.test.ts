@@ -177,8 +177,8 @@ describe("AntigravityRuntime", () => {
 			for await (const _event of second.stream) void _event;
 			const switched = await runtime.snapshot();
 			expect(switched.processes[0]).toMatchObject({
-				generation: snapshot.processes[0]?.generation,
 				modelId: "auto",
+				confirmedPermissionMode: "default",
 			});
 		} finally {
 			await runtime.close();

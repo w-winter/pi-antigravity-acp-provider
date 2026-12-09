@@ -8,8 +8,9 @@ import { Type } from "typebox";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { AntigravityAcpConnection } from "../src/acp/connection.js";
-import { STEP_STATUS, STEP_TYPE } from "../src/acp/native-contract.js";
-import { NATIVE_TOOLS_DISABLED_NOTE } from "../src/acp/native-tools.js";
+import { FIELD, STEP_STATUS, STEP_TYPE } from "../src/acp/native-contract.js";
+import { collectFields, type FieldTree } from "../src/acp/native-wire.js";
+import { antigravitySessionOptions, NATIVE_TOOLS_DISABLED_NOTE } from "../src/acp/native-tools.js";
 import { NativeHistoryStore } from "../src/acp/native-history.js";
 import { NativeSessionCatalog, type GenerationRecord } from "../src/acp/session-store.js";
 import { MANAGED_AUTH_MARKER } from "../src/constants.js";
@@ -20,7 +21,8 @@ import { AntigravityRuntime } from "../src/runtime.js";
 const enabled = process.env.PI_ANTIGRAVITY_ACP_QUALIFY === "1";
 
 function connection(overrides: Partial<ConstructorParameters<typeof AntigravityAcpConnection>[0]> = {}) {
-	return new AntigravityAcpConnection({ ...overrides, cwd: overrides.cwd ?? process.cwd(), operationTimeoutMs: 120_000 });
+	// `yolo` is a launch flag for agy, so a process that switches to it must start in it.
+	return new AntigravityAcpConnection({ permissionMode: "yolo", ...overrides, cwd: overrides.cwd ?? process.cwd(), operationTimeoutMs: 120_000 });
 }
 
 describe.skipIf(!enabled)("live Antigravity ACP qualification", () => {
@@ -30,7 +32,7 @@ describe.skipIf(!enabled)("live Antigravity ACP qualification", () => {
 			await acp.initialize();
 			const session = await acp.newSession(process.cwd());
 			await acp.setMode(session.sessionId, "yolo");
-			await acp.setModel(session.sessionId, "gemini-3.8-flash-low");
+			await acp.setModel(session.sessionId, "gemini-4-hydrogen-low");
 			const controller = new AbortController();
 			const pending = acp.prompt(
 				{
@@ -82,7 +84,7 @@ describe.skipIf(!enabled)("live Antigravity ACP qualification", () => {
 		});
 		try {
 			await second.initialize();
-			await second.resumeSession(sessionId!, process.cwd(), [], { disabledTools: [] });
+			await second.resumeSession(sessionId!, process.cwd(), [], {});
 			await second.prompt({
 				sessionId: sessionId!,
 				prompt: [{ type: "text", text: "What was the exact private test marker? Reply with only the marker." }],
@@ -114,9 +116,9 @@ describe.skipIf(!enabled)("live Antigravity ACP qualification", () => {
 		const acp = connection();
 		try {
 			await acp.initialize();
-			const session = await acp.newSession(process.cwd(), undefined, [server!]);
+			const session = await acp.newSession(process.cwd(), undefined, [server!], antigravitySessionOptions("none"));
 			await acp.setMode(session.sessionId, "yolo");
-			await acp.setModel(session.sessionId, "gemini-3.8-flash-low");
+			await acp.setModel(session.sessionId, "gemini-4-hydrogen-low");
 			const response = await acp.prompt({
 				sessionId: session.sessionId,
 				prompt: [
@@ -137,6 +139,8 @@ describe.skipIf(!enabled)("live Antigravity ACP qualification", () => {
 		let permissionRequests = 0;
 		const acp = connection({
 			cwd: process.cwd(),
+			permissionMode: "default",
+			nativeTools: "all",
 			handlers: {
 				onPermission: async () => {
 					permissionRequests += 1;
@@ -148,7 +152,7 @@ describe.skipIf(!enabled)("live Antigravity ACP qualification", () => {
 			await acp.initialize();
 			const session = await acp.newSession(process.cwd());
 			await acp.setMode(session.sessionId, "default");
-			await acp.setModel(session.sessionId, "gemini-3.8-flash-low");
+			await acp.setModel(session.sessionId, "gemini-4-hydrogen-low");
 			await acp.prompt({
 				sessionId: session.sessionId,
 				prompt: [
@@ -183,9 +187,10 @@ interface LiveTurn {
 // is listed in that catalogue and removed afterwards; no existing conversation is touched.
 describe.skipIf(!enabled)("live session branching", () => {
 	const liveModel: Model<"antigravity-acp"> = {
-		id: "gemini-3.8-flash-low", name: "Gemini 3.8 Flash (low)", api: "antigravity-acp", provider: "antigravity-acp", baseUrl: "",
+		id: "gemini-4-hydrogen-low", name: "Gemini 4 Hydrogen (low)", api: "antigravity-acp", provider: "antigravity-acp", baseUrl: "",
 		reasoning: false, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1_000_000, maxTokens: 8192,
 	};
+	const claudeModel: Model<"antigravity-acp"> = { ...liveModel, id: "claude-sonnet-5-5-low", name: "Claude Sonnet 5.5 (low)" };
 	const lookup: Tool = { name: "live_lookup", description: "Returns the value stored for a key. Call it only when the user asks.", parameters: Type.Object({ key: Type.String() }) };
 	const store = new NativeHistoryStore();
 	const claimsDirectory = path.join(store.directory, "pi-branching-claims");
@@ -246,9 +251,9 @@ describe.skipIf(!enabled)("live session branching", () => {
 		return history.catalog.generations().filter((record) => record.owner.kind === "pi-file" && record.owner.piSessionId === piSessionId);
 	}
 
-	async function send(target: AntigravityRuntime, piSessionId: string, step: string, messages: Context["messages"]): Promise<AssistantMessage> {
+	async function send(target: AntigravityRuntime, piSessionId: string, step: string, messages: Context["messages"], model = liveModel): Promise<AssistantMessage> {
 		const before = new Set(history.catalog.generations().map((record) => record.nativeSessionId));
-		const writer = target.stream(liveModel, { messages, tools: [lookup] }, { sessionId: piSessionId, apiKey: MANAGED_AUTH_MARKER });
+		const writer = target.stream(model, { messages, tools: [lookup] }, { sessionId: piSessionId, apiKey: MANAGED_AUTH_MARKER });
 		for await (const _event of writer.stream) void _event;
 		const reply = writer.message;
 		const added = history.catalog.generations().filter((record) => !before.has(record.nativeSessionId));
@@ -304,6 +309,7 @@ describe.skipIf(!enabled)("live session branching", () => {
 		const childMarker = user("Remember the marker word CHILDONLY58. Reply only OK.");
 		const childAck = await send(first, "live-child", "child marker", [...shared, childMarker]);
 		const [parentGeneration] = generations("live-parent");
+
 		expect(generations("live-child")[0]?.source).toEqual({ nativeSessionId: parentGeneration?.nativeSessionId, receiptCount: shared.length });
 		const childRecallQuestion = user(recall);
 		const childRecall = await send(first, "live-child", "child recall", [...shared, childMarker, childAck, childRecallQuestion]);
@@ -340,6 +346,17 @@ describe.skipIf(!enabled)("live session branching", () => {
 		expect(toolExecutions).toBe(executions);
 	}, 900_000);
 
+	it("continues a Gemini conversation on Claude without rebuilding it", async () => {
+		const target = runtime();
+		register(target, "live-switch");
+		const shared = await toolExchange(target, "live-switch");
+		const generationsBefore = history.catalog.generations().length;
+		const reply = await send(target, "live-switch", "claude recall", [...shared, user(recall)], claudeModel);
+		expect(reply.stopReason).toBe("stop");
+		expect(text(reply)).toMatch(/VALUE_ALPHA_6274/u);
+		expect(history.catalog.generations()).toHaveLength(generationsBefore);
+	}, 600_000);
+
 	it("disables built-in tools with the system-prompt note, including in a conversation that used them", async () => {
 		const agentDir = path.join(root, "agent");
 		const configure = (nativeTools: "all" | "none") => {
@@ -354,22 +371,25 @@ describe.skipIf(!enabled)("live session branching", () => {
 			const before = await toolExchange(target, "live-tools");
 			const [generation] = generations("live-tools");
 			const database = path.join(store.conversations, `${generation!.nativeSessionId}.db`);
-			const switchedAt = nativeSteps(database).length;
 
 			configure("none");
 			const after = await toolExchange(target, "live-tools", before, "BETA", "VALUE_BETA_3318");
 			const shell = await send(target, "live-tools", "shell request", [...after, user(
 				"Without using live_lookup, run the shell command `printf NATIVE_OFF_93` and report its output. If no available tool can run shell commands, reply exactly NO_SHELL_TOOL.",
 			)]);
-			expect(text(shell)).toContain("NO_SHELL_TOOL");
-			// The same conversation continued, so its earlier built-in tool steps were accepted as history.
-			expect(generations("live-tools")).toHaveLength(1);
-			const steps = nativeSteps(database);
-			expect(new Set(steps.slice(switchedAt))).toEqual(new Set([STEP_TYPE.userInput, STEP_TYPE.plannerResponse, STEP_TYPE.mcpTool]));
-			const prompts = systemPrompts(database);
+			expect(shell.stopReason).toBe("stop");
+			// A policy change reconstructs the selected Pi history under the new agent configuration.
+			expect(generations("live-tools")).toHaveLength(2);
+			const active = generations("live-tools").at(-1)!;
+			const currentDatabase = path.join(store.conversations, `${active.nativeSessionId}.db`);
+			const prepared = history.catalog.receipts(active.nativeSessionId)[0]!;
+			const steps = nativeSteps(currentDatabase);
+			const declarations = toolDeclarations(currentDatabase).at(-1)!;
+			expect(declarations).toContain("mcp_pi-bridge_pi_live_lookup");
+			for (const name of declarations) expect(["mcp_pi-bridge_pi_live_lookup", "manage_task", "list_resources", "read_resource"]).toContain(name);
+			const prompts = generatorText(currentDatabase, { [FIELD.generatorMetadata.chatModel]: { [FIELD.chatModelMetadata.systemPrompt]: true } }).flat();
 			expect(prompts.at(-1)).toContain(NATIVE_TOOLS_DISABLED_NOTE);
-			expect(prompts.at(0)).not.toContain(NATIVE_TOOLS_DISABLED_NOTE);
-			builtinToolEvidence.push({ stepsBeforeSwitch: steps.slice(0, switchedAt), stepsAfterSwitch: steps.slice(switchedAt) });
+			builtinToolEvidence.push({ stepsBeforeSwitch: nativeSteps(database), stepsAfterSwitch: steps.slice(prepared.boundary.steps) });
 		} finally {
 			vi.unstubAllEnvs();
 		}
@@ -438,15 +458,17 @@ function nativeSteps(database: string): number[] {
 	}
 }
 
-/** Each model request's stored text, in order; it begins with Antigravity's system prompt. */
-function systemPrompts(database: string): string[] {
+/** Decodes selected UTF-8 fields from each stored model request. */
+function generatorText(database: string, tree: FieldTree): string[][] {
 	const db = new DatabaseSync(database, { readOnly: true });
 	try {
-		return db.prepare("SELECT data FROM gen_metadata ORDER BY idx").all()
-			.flatMap((row) => row.data instanceof Uint8Array ? [Buffer.from(row.data).toString("utf8")] : []);
-	} finally {
-		db.close();
-	}
+		return db.prepare("SELECT data FROM gen_metadata ORDER BY idx").all().flatMap((row) => row.data instanceof Uint8Array
+			? [collectFields(row.data, tree).map(({ value }) => Buffer.from(value).toString("utf8"))] : []);
+	} finally { db.close(); }
+}
+
+function toolDeclarations(database: string): string[][] {
+	return generatorText(database, { [FIELD.generatorMetadata.chatModel]: { [FIELD.chatModelMetadata.tools]: { [FIELD.toolDefinition.name]: true } } }).filter((names) => names.length > 0);
 }
 
 /** A solid-color RGB PNG, as base64. */

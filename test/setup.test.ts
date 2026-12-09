@@ -1,213 +1,81 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { readBundledRuntimeManifest, latestManifestRelease } from "../src/acp/runtime-manifest.js";
-import {
-	activeNativeContract,
-	adoptLegacyCurrentRelease,
-	ensureAntigravityAcpReady,
-	isExpectedRuntimeIdentity,
-	repairRuntimeExecutablePermissions,
-	validateRuntimeArchiveEntries,
-	updateAntigravityAcpRuntime,
-} from "../src/acp/setup.js";
+import { resolveAntigravityAcpLaunch } from "../src/acp/antigravity.js";
+import { QUALIFIED_CLI_RELEASE } from "../src/acp/cli-runtime.js";
+import { activeNativeContract, ensureAntigravityAcpReady, inspectRuntimeSetup } from "../src/acp/setup.js";
+import { installQualifiedCli, pinFixtureDigests, sha256, useQualifiedPlatform, useRuntimeUpdates, useTemporaryHome } from "./helpers/qualified-cli.js";
 
-const directories: string[] = [];
+const fixture = "qualified CLI facade fixture";
+let home: string;
+let binary: string;
+let restorePlatform: () => void;
+
+beforeEach(() => {
+	restorePlatform = useQualifiedPlatform();
+	home = useTemporaryHome("cli-setup-");
+	binary = path.join(home, ".local", "opt", "pi-antigravity-acp", "versions", QUALIFIED_CLI_RELEASE.binarySha256, "agy");
+	pinFixtureDigests(new Map([[sha256(fixture), QUALIFIED_CLI_RELEASE.binarySha256]]));
+	vi.stubEnv("HOME", home);
+	vi.stubEnv("GEMINI_HOME", path.join(home, ".gemini"));
+	useRuntimeUpdates(() => "manual");
+});
+
 afterEach(() => {
+	restorePlatform();
+	vi.restoreAllMocks();
 	vi.unstubAllEnvs();
 	vi.unstubAllGlobals();
-	for (const directory of directories.splice(0)) {
-		fs.rmSync(directory, { recursive: true, force: true });
-	}
+	fs.rmSync(home, { recursive: true, force: true });
 });
 
-describe("external runtime ownership", () => {
-	it("leaves external runtimes unqualified and never replaces them", async () => {
-		const binary = path.join(temporaryDirectory(), "external-agent");
-		fs.writeFileSync(binary, "external", { mode: 0o755 });
-		vi.stubEnv("AGY_ACP_BIN", binary);
-		vi.stubEnv("GEMINI_HOME", temporaryDirectory());
-		const fetchMock = vi.fn();
-		vi.stubGlobal("fetch", fetchMock);
 
-		expect(activeNativeContract()).toEqual({ kind: "unqualified", reason: "External runtime selected via AGY_ACP_BIN" });
+describe("canonical CLI setup facade", () => {
+	it("launches the verified managed CLI with its isolated ACP store and customization policy", () => {
+		installQualifiedCli(home, fixture);
+		expect(resolveAntigravityAcpLaunch()).toEqual({
+			command: binary,
+			args: ["acp", "--process-per-session", "--app-data-dir", "pi-antigravity-acp",
+				"--include-default-customizations=false", "--disable-telemetry"],
+			source: "managed",
+		});
+		expect(inspectRuntimeSetup()).toMatchObject({
+			installed: true, installedVersion: "1.5.27", approvedVersion: "1.5.27",
+			updateAvailable: false, updateMode: "manual", platform: "darwin-aarch64",
+			launch: { command: binary, source: "managed" },
+		});
+		expect(activeNativeContract()).toEqual({ kind: "qualified", runtime: QUALIFIED_CLI_RELEASE });
+	});
+
+	it("reports a missing managed install without selecting ambient or standalone binaries", () => {
+		const ambient = path.join(home, "agy");
+		fs.writeFileSync(ambient, "ambient executable", { mode: 0o700 });
+		vi.stubEnv("AGY_ACP_BIN", ambient);
+		vi.stubEnv("PATH", home);
+		const old = path.join(home, ".local", "opt", "agy-acp", "current");
+		fs.mkdirSync(old, { recursive: true });
+		fs.writeFileSync(path.join(old, "agy_acp_server.par"), "standalone", { mode: 0o700 });
+
+		expect(() => resolveAntigravityAcpLaunch()).toThrow(/not installed/i);
+		expect(inspectRuntimeSetup()).toMatchObject({ installed: false, approvedVersion: "1.5.27" });
+		expect(activeNativeContract()).toMatchObject({ kind: "unqualified", reason: expect.stringMatching(/not installed/i) });
+		expect(fs.readFileSync(ambient, "utf8")).toBe("ambient executable");
+	});
+
+	it("keeps corruption explicit in status and refuses to qualify a matching version label", () => {
+		installQualifiedCli(home, fixture);
+		fs.writeFileSync(binary, "tampered");
+		expect(() => inspectRuntimeSetup()).toThrow(/SHA-256/);
+		expect(activeNativeContract()).toMatchObject({
+			kind: "unqualified", reason: expect.stringMatching(/SHA-256/),
+		});
+	});
+
+	it("does not seed auth files when a cached CLI is ready", async () => {
+		installQualifiedCli(home, fixture);
+		vi.stubGlobal("fetch", vi.fn(() => { throw new Error("unexpected network"); }));
 		await expect(ensureAntigravityAcpReady()).resolves.toEqual({ kind: "ready" });
-		await expect(updateAntigravityAcpRuntime()).rejects.toThrow("externally managed");
-		expect(fetchMock).not.toHaveBeenCalled();
-		expect(fs.readFileSync(binary, "utf8")).toBe("external");
+		expect(fs.existsSync(path.join(home, ".gemini"))).toBe(false);
 	});
 });
-
-describe("managed runtime archive validation", () => {
-	const asset = latestManifestRelease(readBundledRuntimeManifest()).platforms["linux-x86_64"]!;
-	const entries = [
-		{ type: "File" as const, path: asset.binaryName, compressionMethod: 8, uncompressedSize: asset.binaryBytes },
-		{ type: "File" as const, path: asset.harnessName, compressionMethod: 8, uncompressedSize: asset.harnessBytes },
-	];
-
-	it("accepts only the signed executable and harness layout", () => {
-		expect(() => validateRuntimeArchiveEntries(entries, asset)).not.toThrow();
-	});
-
-	it("rejects extra, traversing, or incorrectly sized members", () => {
-		expect(() =>
-			validateRuntimeArchiveEntries([...entries, { ...entries[0]!, path: "extra" }], asset),
-		).toThrow("unexpected number");
-		expect(() =>
-			validateRuntimeArchiveEntries([{ ...entries[0]!, path: "../agy_acp_server.par" }, entries[1]!], asset),
-		).toThrow("unexpected, unsafe");
-		expect(() =>
-			validateRuntimeArchiveEntries([{ ...entries[0]!, uncompressedSize: 1 }, entries[1]!], asset),
-		).toThrow("unexpected, unsafe");
-	});
-});
-
-describe("managed runtime process validation", () => {
-	it("accepts Google's prefixed release version", () => {
-		expect(
-			isExpectedRuntimeIdentity(
-				{
-					protocolVersion: 1,
-					agentInfo: { name: "antigravity-acp", version: "agy_acp_server_1.1.1" },
-				},
-				"1.1.1",
-			),
-		).toBe(true);
-	});
-
-	it("also accepts a bare semver but rejects other identities", () => {
-		expect(
-			isExpectedRuntimeIdentity(
-				{ protocolVersion: 1, agentInfo: { name: "antigravity-acp", version: "1.1.1" } },
-				"1.1.1",
-			),
-		).toBe(true);
-		expect(
-			isExpectedRuntimeIdentity(
-				{ protocolVersion: 1, agentInfo: { name: "antigravity-acp", version: "agy_acp_server_1.1.2" } },
-				"1.1.1",
-			),
-		).toBe(false);
-		expect(
-			isExpectedRuntimeIdentity(
-				{ protocolVersion: 1, agentInfo: { name: "other-agent", version: "agy_acp_server_1.1.1" } },
-				"1.1.1",
-			),
-		).toBe(false);
-	});
-});
-
-describe("managed runtime migration", () => {
-	it("adopts a legacy install only when its signed hash and file sizes match", () => {
-		const root = temporaryDirectory();
-		const current = path.join(root, "current");
-		fs.mkdirSync(current);
-		fs.writeFileSync(path.join(current, "agy_acp_server.par"), "server", { mode: 0o755 });
-		fs.writeFileSync(path.join(current, "localharness_external"), "helper", { mode: 0o755 });
-		fs.writeFileSync(
-			path.join(current, "install-integrity.json"),
-			JSON.stringify({ version: "1.1.1", platform: "linux-x86_64", archiveSha256: "a".repeat(64) }),
-		);
-		adoptLegacyCurrentRelease(root, {
-			version: "1.1.1",
-			platform: "linux-x86_64",
-			archive: "https://dl.google.com/agy-extensions/releases/linux/test_1.1.1-linux.zip",
-			archiveSha256: "a".repeat(64),
-			archiveBytes: 20,
-			binaryName: "agy_acp_server.par",
-			binaryBytes: 6,
-			harnessName: "localharness_external",
-			harnessBytes: 6,
-			args: ["--uid="],
-		});
-		expect(JSON.parse(fs.readFileSync(path.join(current, "install-integrity.json"), "utf8"))).toMatchObject({
-			archiveBytes: 20,
-			binaryBytes: 6,
-			harnessBytes: 6,
-			binaryName: "agy_acp_server.par",
-		});
-	});
-});
-
-describe("managed runtime executable permissions", () => {
-	it("repairs the server and local harness after zip extraction", () => {
-		const directory = temporaryDirectory();
-		for (const name of ["agy_acp_server.par", "localharness_external"]) {
-			fs.writeFileSync(path.join(directory, name), name, { mode: 0o644 });
-		}
-
-		expect(repairRuntimeExecutablePermissions(directory, "linux")).toEqual([
-			"agy_acp_server.par",
-			"localharness_external",
-		]);
-		for (const name of ["agy_acp_server.par", "localharness_external"]) {
-			expect(fs.statSync(path.join(directory, name)).mode & 0o111).toBe(0o111);
-		}
-		expect(repairRuntimeExecutablePermissions(directory, "linux")).toEqual([]);
-	});
-
-	it("does not chmod payloads on Windows", () => {
-		const directory = temporaryDirectory();
-		const helper = path.join(directory, "localharness_external");
-		fs.writeFileSync(helper, "helper", { mode: 0o644 });
-
-		expect(repairRuntimeExecutablePermissions(directory, "win32")).toEqual([]);
-		expect(fs.statSync(helper).mode & 0o111).toBe(0);
-	});
-
-	it("rejects a missing managed runtime payload", () => {
-		const directory = temporaryDirectory();
-		expect(() => repairRuntimeExecutablePermissions(directory, "linux")).toThrow(
-			"Managed ACP runtime payload is missing: agy_acp_server.par",
-		);
-	});
-
-	it("rejects a managed helper that is not a regular file", () => {
-		const directory = temporaryDirectory();
-		fs.writeFileSync(path.join(directory, "agy_acp_server.par"), "server", { mode: 0o755 });
-		fs.mkdirSync(path.join(directory, "localharness_external"));
-		expect(() => repairRuntimeExecutablePermissions(directory, "linux")).toThrow(
-			"Managed ACP runtime payload is not a regular file",
-		);
-	});
-});
-
-describe("default auth profile", () => {
-	it("seeds the scoped profile under GEMINI_HOME and leaves the default profile alone", async () => {
-		const scopedHome = temporaryDirectory();
-		const defaultSettings = path.join(os.homedir(), ".gemini", "antigravity-acp", "settings.json");
-		const before = fs.existsSync(defaultSettings) ? fs.readFileSync(defaultSettings, "utf8") : undefined;
-		const binary = path.join(temporaryDirectory(), "external-agent");
-		fs.writeFileSync(binary, "external", { mode: 0o755 });
-		vi.stubEnv("AGY_ACP_BIN", binary);
-		vi.stubEnv("GEMINI_HOME", scopedHome);
-		vi.stubEnv("GEMINI_API_KEY", "");
-		await ensureAntigravityAcpReady();
-		expect(JSON.parse(fs.readFileSync(path.join(scopedHome, "antigravity-acp", "settings.json"), "utf8"))).toMatchObject({
-			auth: { type: "oauth-personal" },
-		});
-		const after = fs.existsSync(defaultSettings) ? fs.readFileSync(defaultSettings, "utf8") : undefined;
-		expect(after).toBe(before);
-	});
-
-	it("records an API key in the scoped profile", async () => {
-		const scopedHome = temporaryDirectory();
-		const binary = path.join(temporaryDirectory(), "external-agent");
-		fs.writeFileSync(binary, "external", { mode: 0o755 });
-		vi.stubEnv("AGY_ACP_BIN", binary);
-		vi.stubEnv("GEMINI_HOME", scopedHome);
-		vi.stubEnv("GEMINI_API_KEY", "scoped-key");
-		await ensureAntigravityAcpReady();
-		expect(JSON.parse(fs.readFileSync(path.join(scopedHome, "antigravity-acp", "settings.json"), "utf8"))).toMatchObject({
-			auth: { type: "gemini-api-key" },
-		});
-	});
-});
-
-function temporaryDirectory(): string {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "antigravity-setup-"));
-	directories.push(directory);
-	return directory;
-}

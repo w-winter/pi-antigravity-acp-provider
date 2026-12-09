@@ -85,6 +85,19 @@ describe("projectModels", () => {
 		expect(resolveAcpModelId(models[0]!, "high")).toBe("gemini-4-argon-high");
 	});
 
+	it("collapses agy's Claude effort variants, including the level it names Extra, into one reasoning model", () => {
+		const models = projectModels([
+			{ modelId: "claude-opus-5-5-low", name: "Claude Opus 5.5 (Low)" },
+			{ modelId: "claude-opus-5-5-medium", name: "Claude Opus 5.5 (Medium)" },
+			{ modelId: "claude-opus-5-5-high", name: "Claude Opus 5.5 (High)" },
+			{ modelId: "claude-opus-5-5-xhigh", name: "Claude Opus 5.5 (Extra)" },
+		]);
+		expect(models.map((model) => model.id)).toEqual(["claude-opus-5-5"]);
+		expect(models[0]?.name).toBe("Claude Opus 5.5");
+		expect(resolveAcpModelId(models[0]!, "low")).toBe("claude-opus-5-5-low");
+		expect(resolveAcpModelId(models[0]!, "xhigh")).toBe("claude-opus-5-5-xhigh");
+	});
+
 	it("does not infer reasoning for a model without an advertised effort", () => {
 		const models = projectModels([{ modelId: "gemini-unknown", name: "Gemini Unknown" }]);
 		expect(models[0]?.reasoning).toBe(false);

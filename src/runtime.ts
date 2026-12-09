@@ -10,12 +10,12 @@ import {
 	type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
 
-import { clearAntigravityCredentials } from "./acp/antigravity.js";
 import { AntigravityAcpConnection, type AntigravityConnectionOptions } from "./acp/connection.js";
 import { abortError, AntigravityAcpError } from "./acp/errors.js";
 import type { HistoryEventStatus } from "./acp/history-events.js";
 import type { WriterClaim } from "./acp/native-lease.js";
 import { quotaExhaustion } from "./acp/quota.js";
+import { readCliUsage } from "./acp/usage-quota.js";
 import { NativeSessionCatalog, type HistoryOwner } from "./acp/session-store.js";
 import { sessionModels, sessionModes, type AcpNewSessionResponse, type SessionState } from "./acp/session-state.js";
 import { DEFAULT_BINDING_IDLE_MS, DEFAULT_MAX_BINDINGS } from "./constants.js";
@@ -34,6 +34,7 @@ import {
 } from "./history.js";
 import { resolveAcpModelId } from "./models.js";
 import { adaptPromptToCapabilities, buildContinuePrompt, buildLivePrompt, currentSystemInstructions } from "./stream/context.js";
+import { assertContextFits } from "./stream/context-budget.js";
 import { PiEventWriter } from "./stream/pi-events.js";
 import { usageFromPrompt } from "./stream/usage.js";
 import { RuntimeMetrics } from "./status.js";
@@ -79,6 +80,8 @@ export interface AntigravityRuntimeOptions {
 	maxBindings?: number;
 	idleMs?: number;
 	toolActivityMode?: ToolActivityMode;
+	/** External CLI usage command; tests provide deterministic output without account access. */
+	readUsage?: () => Promise<string>;
 }
 
 export interface RuntimeSnapshot {
@@ -179,8 +182,9 @@ export class AntigravityRuntime {
 			assertActive: () => this.assertActive(),
 			assertEpoch: (epoch) => this.assertEpoch(epoch),
 			createConnection: (connectionOptions) => this.createConnection(connectionOptions),
+			readUsage: options?.readUsage ?? readCliUsage,
 		});
-		this.sync = new HistorySync(history ?? { catalog: new NativeSessionCatalog(), native: createNativeHistoryBackend() });
+		this.sync = new HistorySync(history ?? { catalog: new NativeSessionCatalog(), native: createNativeHistoryBackend((connectionOptions) => this.createConnection(connectionOptions)) });
 		this.maxBindings = positiveInt(options?.maxBindings ?? process.env.PI_ANTIGRAVITY_MAX_BINDINGS, DEFAULT_MAX_BINDINGS, 1);
 		this.idleMs = positiveInt(options?.idleMs ?? process.env.PI_ANTIGRAVITY_BINDING_IDLE_MS, DEFAULT_BINDING_IDLE_MS, 1);
 	}
@@ -217,10 +221,10 @@ export class AntigravityRuntime {
 
 	async logout(): Promise<void> {
 		await this.closeBindings();
+		await this.account.logout();
 		this.account.clearQuota();
 		// Forget generation ownership; native conversations and receipts stay on disk.
 		this.sync.history.catalog.clear();
-		clearAntigravityCredentials();
 	}
 
 	setPermissionMode(mode: PermissionMode): Promise<void> {
@@ -381,7 +385,7 @@ export class AntigravityRuntime {
 
 			// Permission and Pi tool results resume the still-running ACP prompt rather than
 			// starting a second Antigravity turn, but only for the exact history that prompt received.
-			if (await this.continueParkedTurn(key, context, conversation, tools, writer, options.signal)) return;
+			if (await this.continueParkedTurn(key, context, conversation, tools, nativeTools, writer, options.signal, model.contextWindow)) return;
 
 			const previous = this.queues.get(key) ?? Promise.resolve();
 			let release!: () => void;
@@ -397,7 +401,7 @@ export class AntigravityRuntime {
 				this.assertSessionEpoch(key, epoch, sessionEpoch);
 				const input = partitionRequest(conversation);
 				const claims = new HistoryClaims(conversation);
-				const instructions = instructionsDigest(context);
+				const instructions = instructionsDigest(context, nativeTools);
 				binding = await this.bindingFor(key, persistent, acpModelId, nativeTools, options, writer, tools, input.prior, claims, instructions);
 				this.assertSessionEpoch(key, epoch, sessionEpoch);
 				binding.writer = writer;
@@ -417,6 +421,7 @@ export class AntigravityRuntime {
 				const sendInstructions = binding.generation.tip.instructions === instructions
 					? undefined
 					: currentSystemInstructions(context) || undefined;
+				assertContextFits(model.contextWindow, binding.generation.tip.measured, conversation, sendInstructions);
 				const prompt = adaptPromptToCapabilities(
 					input.kind === "prompt" ? buildLivePrompt(input.live, sendInstructions) : buildContinuePrompt(sendInstructions),
 					binding.initialize,
@@ -532,8 +537,10 @@ export class AntigravityRuntime {
 		context: Context,
 		conversation: ConversationMessage[],
 		tools: NonNullable<Context["tools"]>,
+		nativeTools: NativeToolsMode,
 		writer: PiEventWriter,
 		signal: AbortSignal | undefined,
+		contextWindow: number,
 	): Promise<boolean> {
 		const binding = this.resolvedBinding(key);
 		if (!binding) return false;
@@ -549,13 +556,23 @@ export class AntigravityRuntime {
 		}
 		const verdict: ContinuationVerdict =
 			binding.mode !== this.permissionMode || this.confirmedMode(binding) !== this.permissionMode ||
-			binding.toolFingerprint !== piToolFingerprint(tools) || isConnectionDead(binding.connection)
+			binding.nativeTools !== nativeTools || binding.toolFingerprint !== piToolFingerprint(tools) || isConnectionDead(binding.connection)
 				? { kind: "reject", reason: "the session configuration changed" }
 				: validateContinuation(binding.turn, conversation, pendingCalls(binding));
 		if (verdict.kind === "reject") {
 			this.sync.events.append("warning", "continuation-retired", { nativeSessionId: binding.session.sessionId, reason: verdict.reason });
 			this.retireTurn(binding);
 			return false;
+		}
+		// agy reports an inference's usage before it calls the tools that inference requested.
+		const measured = binding.contextUsed === undefined
+			? binding.generation.tip.measured
+			: { tokens: binding.contextUsed, count: verdict.count - verdict.results.length };
+		try {
+			assertContextFits(contextWindow, measured, conversation, undefined);
+		} catch (error) {
+			this.retireTurn(binding);
+			throw error;
 		}
 		binding.writer = writer;
 		binding.turn = { ...binding.turn!, count: verdict.count, digest: verdict.digest, slice: undefined };
@@ -619,7 +636,8 @@ export class AntigravityRuntime {
 
 	private recordTurn(binding: Binding, ledger: TurnLedger, reply: AssistantMessage): void {
 		try {
-			this.sync.recordTurn(binding.generation, ledger, reply);
+			// With a usage update, the reply's total is that inference's context size.
+			this.sync.recordTurn(binding.generation, ledger, reply, binding.contextUsed === undefined ? undefined : reply.usage.totalTokens);
 		} catch (error) {
 			// The reply already reached Pi. Without a receipt the next turn rebuilds this history.
 			binding.generation.dirty = true;
@@ -667,10 +685,11 @@ export class AntigravityRuntime {
 		try {
 			await this.evictForCapacity();
 			assertCurrent();
-			if (plan.kind === "materialize") await this.sync.history.native.materialize(plan.request);
+			if (plan.kind === "materialize") await this.sync.history.native.materialize(plan.request, { nativeTools: request.nativeTools, permissionMode: this.permissionMode, apiKey: request.apiKey }, signal);
 			assertCurrent();
 			connection = this.createConnection({
 				cwd: owner.cwd,
+				nativeTools: request.nativeTools,
 				handlers: {
 					onUpdate: (notification) => this.consumeUpdate(binding, notification),
 					onPermission: (permission) => requestPermission(binding, permission),
@@ -915,7 +934,7 @@ export class AntigravityRuntime {
 
 	private createConnection(options: AntigravityConnectionOptions): AntigravityAcpConnection {
 		this.assertActive();
-		const connection = this.connectionFactory(options);
+		const connection = this.connectionFactory({ ...options, permissionMode: this.permissionMode });
 		this.activeConnections.add(connection);
 		void connection.process.exited.then(() => this.activeConnections.delete(connection)).catch(() => undefined);
 		return connection;

@@ -57,6 +57,7 @@ export function platformHasQualifiedRuntime(platform: string): boolean {
 
 /** Exact table definitions written by the 1.5.0 harness for a conversation database. */
 export const NATIVE_SCHEMA = [
+	"PRAGMA user_version=1",
 	"CREATE TABLE `battle_mode_infos` (`idx` integer,`data` blob,PRIMARY KEY (`idx`))",
 	"CREATE TABLE `executor_metadata` (`idx` integer,`data` blob,PRIMARY KEY (`idx`))",
 	"CREATE TABLE `gen_metadata` (`idx` integer,`data` blob,`size` integer NOT NULL DEFAULT 0,PRIMARY KEY (`idx`))",
@@ -69,13 +70,13 @@ export const NATIVE_SCHEMA = [
 /** `trajectory_meta.trajectory_type` of a root conversation. */
 export const ROOT_TRAJECTORY_TYPE = 4;
 
-export const STEP_TYPE = { viewFile: 8, userInput: 14, plannerResponse: 15, checkpoint: 23, mcpTool: 38, invokeSubagent: 127 } as const;
+export const STEP_TYPE = { viewFile: 8, userInput: 14, plannerResponse: 15, checkpoint: 23, mcpTool: 38, systemMessage: 101, invokeSubagent: 127, generic: 132 } as const;
 export const STEP_STATUS = { done: 3, error: 7 } as const;
 export const STEP_SOURCE = { model: 2, userExplicit: 4 } as const;
 
 /** Protobuf field numbers by message. Wire types follow from the field kind. */
 export const FIELD = {
-	step: { type: 1, status: 4, metadata: 5, viewFile: 14, error: 31, userInput: 19, plannerResponse: 20, mcpTool: 47 },
+	step: { type: 1, status: 4, metadata: 5, viewFile: 14, error: 31, userInput: 19, plannerResponse: 20, mcpTool: 47, systemMessage: 114, generic: 140 },
 	stepMetadata: { source: 3, toolCall: 4, sourceTrajectoryStepInfo: 20 },
 	sourceTrajectoryStepInfo: { trajectoryId: 1, stepIndex: 2, cascadeId: 4 },
 	chatToolCall: { id: 1, name: 2, argumentsJson: 3, originalName: 9 },
@@ -85,8 +86,16 @@ export const FIELD = {
 	plannerResponse: { response: 1, thinking: 3, toolCalls: 7, modifiedResponse: 8, rawThinking: 16, media: 20 },
 	mcpTool: { serverName: 1, toolCall: 2, resultString: 3, media: 6, resultUri: 8 },
 	viewFile: { absolutePathUri: 1, content: 4, rawContent: 9 },
+	generatorMetadata: { chatModel: 1 },
+	chatModelMetadata: { systemPrompt: 1, tools: 8 },
+	toolDefinition: { name: 1 },
+	generic: { args: 1, result: 2 },
+	genericArgs: { value: 2 },
+	genericResult: { result: 1, media: 4, fullOutputUri: 7, resultStruct: 10, resultValue: 11 },
+	systemMessage: { message: 1, agentMessage: 4 },
+	agentMessage: { recipient: 2 },
 	errorDetails: { userErrorMessage: 1, shortError: 2, fullError: 3, modelErrorMessage: 9 },
-	trajectoryMetadata: { rootConversationId: 6, workspaceUris: 7 },
+	trajectoryMetadata: { agentScript: 4, rootConversationId: 6, workspaceUris: 7, staticConfig: 10 },
 } as const;
 
 /** Error text for a historical call whose result is absent from the selected Pi history. */

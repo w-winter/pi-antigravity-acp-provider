@@ -10,13 +10,14 @@ export const API_ID = "antigravity-acp";
 
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } as const;
 /**
- * Context reported to Pi. The models accept about 1M tokens, but Antigravity's harness replaces a
- * conversation's history with its own summary once an inference reports more context than its compaction
- * limit, which ACP cannot change. Antigravity records a 256,000-token working context for each model. With
- * gemini-3.8-flash it did not compact at 148,852 tokens and did at 160,615; gemini-4-neon compacted at 159,674
- * on ACP 1.5.0 and 159,679 on 1.5.2. Reporting a window below that lets Pi's compaction run first.
+ * Context reported to Pi. The models accept about 1M tokens, but `agy acp` replaces a conversation's
+ * history with its own summary once a request would exceed the model's compaction limit, which it records
+ * as 512,000 tokens for Gemini 4 models. ACP cannot change that limit and ignores
+ * AGY_CLI_AUTO_COMPACT_OVERRIDE. With gemini-4-hydrogen on agy 1.5.27, a 492,075-token request followed by
+ * a small one did not compact, a 500,277-token request did not compact, and a request of about 508,000
+ * tokens did. Reporting the largest size proven safe lets Pi's compaction run first.
  */
-const CONTEXT_WINDOW = 148_000;
+const CONTEXT_WINDOW = 492_000;
 type Effort = "low" | "medium" | "high" | "xhigh";
 type Variants = Partial<Record<Effort, string>>;
 
@@ -90,11 +91,29 @@ export const FALLBACK_MODELS: readonly Model<typeof API_ID>[] = [
 	}),
 ];
 
+/**
+ * Antigravity's plan-and-execute models hand each turn from a planner model to an executor model inside
+ * Antigravity. The provider's history, branching and context checks assume one model per turn, so these
+ * are not offered; Pi subagents can pair planner and executor models instead.
+ */
+const ORCHESTRATOR_ID_PREFIX = "gemini-pro-orchestrator";
+/** Model families whose ACP IDs end in the effort level that Antigravity's thought-level selector chooses. */
+const EFFORT_FAMILY = /^(?:gemini|claude)-/u;
+/** Effort labels in model names; agy names the xhigh level "Extra". */
+const EFFORT_LABELS = { low: "low", medium: "medium", high: "high", xhigh: "xhigh", extra: "xhigh" } as const satisfies Record<string, Effort>;
+
+function isEffortLabel(label: string): label is keyof typeof EFFORT_LABELS {
+	return Object.hasOwn(EFFORT_LABELS, label);
+}
+
 /** Collapse Antigravity's effort-qualified ACP IDs into one Pi model. The
  * exact server IDs live in thinkingLevelMap, allowing Shift+Tab to select the
  * corresponding low/medium/high variant without cluttering /model. */
 export function projectModels(models: readonly AcpModelInfo[]): Model<typeof API_ID>[] {
-	const safe = models.filter((candidate) => validModelId(candidate.modelId.trim()));
+	const safe = models.filter((candidate) => {
+		const id = candidate.modelId.trim();
+		return validModelId(id) && !id.startsWith(ORCHESTRATOR_ID_PREFIX);
+	});
 	const groups = new Map<
 		string,
 		{ name: string; variants: Variants; members: AcpModelInfo[] }
@@ -103,7 +122,7 @@ export function projectModels(models: readonly AcpModelInfo[]): Model<typeof API
 	for (const candidate of safe) {
 		const id = candidate.modelId.trim();
 		const parsed = effortFromName(candidate.name) ?? effortFromId(id);
-		if (!id.startsWith("gemini-") || !parsed) continue;
+		if (!EFFORT_FAMILY.test(id) || !parsed) continue;
 		const key = parsed.baseName.toLowerCase();
 		const group = groups.get(key) ?? { name: parsed.baseName, variants: {}, members: [] };
 		group.variants[parsed.effort] = id;
@@ -134,7 +153,7 @@ export function projectModels(models: readonly AcpModelInfo[]): Model<typeof API
 		// Argon Medium during a rollout). Preserve its exact public/ACP ID and
 		// expose only that tier, rather than claiming thinking is unsupported or
 		// guessing additional variants which may not exist for this account.
-		projected.push(id.startsWith("gemini-") && parsed
+		projected.push(EFFORT_FAMILY.test(id) && parsed
 			? reasoningModel(id, candidate.name.trim() || id, { [parsed.effort]: id })
 			: fixedModel(id, candidate.name.trim() || id));
 	}
@@ -258,9 +277,10 @@ function baseModel(
 }
 
 function effortFromName(name: string): { baseName: string; effort: Effort } | undefined {
-	const match = name.trim().match(/^(.+?)\s*\((low|medium|high|xhigh)\)$/iu);
-	if (!match?.[1] || !match[2]) return undefined;
-	return { baseName: match[1].trim(), effort: match[2].toLowerCase() as Effort };
+	const match = name.trim().match(/^(.+?)\s*\(([a-z]+)\)$/iu);
+	const label = match?.[2]?.toLowerCase();
+	if (!match?.[1] || !label || !isEffortLabel(label)) return undefined;
+	return { baseName: match[1].trim(), effort: EFFORT_LABELS[label] };
 }
 
 function effortFromId(id: string): { baseName: string; effort: Effort } | undefined {

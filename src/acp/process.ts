@@ -5,9 +5,9 @@ import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
 import { resolveAntigravityAcpLaunch } from "./antigravity.js";
+import type { NativeToolsMode, PermissionMode } from "../config.js";
 import { redact } from "./errors.js";
 import { applyAcpProxyEnvironment } from "./proxy.js";
-import { applyCredentialStorageEnvironment, type CredentialStorageOptions } from "./credential-storage.js";
 const STDERR_LIMIT = 16 * 1024;
 const STDERR_LINE_LIMIT = 4 * 1024;
 // Longer than supervisor.mjs's 750 ms agent-tree escalation window.
@@ -16,13 +16,13 @@ let nextGeneration = 1;
 
 export interface AntigravityProcessOptions {
 	cwd: string;
+	/** The requested policy is fixed for this process lifetime. */
+	permissionMode?: PermissionMode;
+	nativeTools?: NativeToolsMode;
 	entryPath?: string;
 	command?: string;
 	args?: string[];
 	env?: NodeJS.ProcessEnv;
-	/** Overrides the credential-storage resolution seams (keychain probe and
-	 * token path) in tests; production callers leave this unset. */
-	credentialStorage?: Omit<CredentialStorageOptions, "env">;
 }
 
 export interface ProcessExit {
@@ -144,17 +144,17 @@ export class AntigravityProcess {
 				? { command: nodeBinary, args: [options.entryPath, ...(options.args ?? [])] }
 				: resolveAntigravityAcpLaunch();
 			command = nodeBinary;
-			args = [resolveSupervisorEntry(), "--command", launch.command, ...launch.args];
+			args = [resolveSupervisorEntry(), options.entryPath ? "--command" : "--cli", launch.command, ...launch.args];
 		}
 		let resolveExit!: (exit: ProcessExit) => void;
 		this.exited = new Promise((resolve) => {
 			resolveExit = resolve;
 		});
 
-		const env = applyCredentialStorageEnvironment(
-			applyDefaultTlsEnvironment(applyAcpProxyEnvironment(options.env ?? process.env)),
-			options.credentialStorage ?? {},
-		);
+		const env = applyDefaultTlsEnvironment(applyAcpProxyEnvironment(options.env ?? process.env));
+		env.PI_ANTIGRAVITY_NATIVE_TOOLS = options.nativeTools ?? "none";
+		env.PI_ANTIGRAVITY_PERMISSION_MODE = options.permissionMode ?? "default";
+		env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
 		const child = spawn(command, args, {
 			cwd: path.resolve(options.cwd),
 			env,

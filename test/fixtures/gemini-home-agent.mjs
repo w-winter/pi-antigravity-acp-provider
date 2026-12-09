@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const home = process.env.GEMINI_HOME || path.join(process.env.HOME, ".gemini");
-const state = path.join(home, "antigravity-acp");
+const state = path.join(home, "pi-antigravity-acp");
 fs.mkdirSync(state, { recursive: true });
 fs.writeFileSync(path.join(state, "session-marker"), "saved");
 process.stdout.write(`${JSON.stringify({

@@ -14,7 +14,7 @@ export async function runSetupWizard(
 	await ensureAntigravityAcpReady((message) => ui.notify(message, "info"));
 	const setup = inspectRuntimeSetup();
 	let localAuth = inspectAntigravityAuth();
-	if (localAuth.status !== "oauth-refreshable" && localAuth.status !== "api-key-env") {
+	if (localAuth.status !== "oauth-cached" && localAuth.status !== "api-key-env") {
 		const loginNow = await ui.confirm(
 			"Antigravity authentication",
 			"Sign in with Google now? Choose No to use Pi's /login API-key flow later.",

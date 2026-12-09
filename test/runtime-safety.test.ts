@@ -11,6 +11,8 @@ import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { generationsFor, testHistory, type TestHistory } from "./helpers/native-history.js";
 import { AntigravityAcpConnection } from "../src/acp/connection.js";
+import { AntigravityAcpError } from "../src/acp/errors.js";
+import { removeConversation } from "../src/acp/antigravity.js";
 import { AntigravityRuntime, PERMISSION_TOOL_NAME, PERMISSION_RESULT_KIND } from "../src/runtime.js";
 import type { PermissionMode } from "../src/config.js";
 import type { AntigravityQuotaSnapshot } from "../src/acp/usage-quota.js";
@@ -39,6 +41,10 @@ function setup(
 	const log = path.join(root, "calls.jsonl"); fs.writeFileSync(log, "");
 	const connections: AntigravityAcpConnection[] = [];
 	const history = store ?? testHistory();
+	const readUsage = vi.fn(async () => {
+		if (scenario === "usage-unavailable") throw new AntigravityAcpError("protocol", "Antigravity CLI returned no quota groups: Unable to retrieve quota status (backend unavailable)");
+		return fs.readFileSync(new URL("./fixtures/cli-usage-reply.json", import.meta.url), "utf8");
+	});
 	const runtime = new AntigravityRuntime((options) => {
 		const connection = new AntigravityAcpConnection({ ...options, command: process.execPath,
 			args: [fakeAgent, ...(scenario ? [scenario] : [])], env: { ...process.env, FAKE_AGENT_LOG_FILE: log } });
@@ -49,11 +55,11 @@ function setup(
 			return prompt(request, signal);
 		};
 		connections.push(connection); return connection;
-	}, mode, history, runtimeOptions);
+	}, mode, history, { ...runtimeOptions, readUsage });
 	runtimes.push(runtime);
 	// SAFETY: every line is an entry the fake agent wrote with these fields.
 	const entries = () => fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { method: string; prompt?: unknown; mode?: string; meta?: unknown });
-	return { root, runtime, connections, entries, history };
+	return { root, runtime, connections, entries, history, readUsage };
 }
 async function drain(writer: PiEventWriter) { for await (const _event of writer.stream) void _event; return writer.message; }
 function turn(runtime: AntigravityRuntime, messages: Context["messages"], sessionId = "safety") {
@@ -153,8 +159,9 @@ describe("permission policy and lifecycle", () => {
 
 	it("serializes competing mode changes on a modern server", async () => {
 		const { runtime } = setup("config-options");
-		await turn(runtime, [user("hello")]);
+		const first = await turn(runtime, [user("hello")]);
 		await Promise.all([runtime.setPermissionMode("auto_edit"), runtime.setPermissionMode("default")]);
+		expect((await turn(runtime, [user("hello"), first, user("next", 2)])).stopReason).toBe("stop");
 		expect((await runtime.snapshot()).processes[0]?.confirmedPermissionMode).toBe("default");
 	});
 
@@ -176,8 +183,8 @@ describe("Antigravity built-in tools", () => {
 		await runtime.account.quota(undefined);
 		await runtime.account.discoverModels(undefined);
 		const sessions = entries().filter((entry) => entry.method === "session/new");
-		expect(sessions).toHaveLength(2);
-		for (const session of sessions) expect(session.meta).toEqual({ antigravity: { enabledTools: [] } });
+		expect(sessions).toHaveLength(1);
+		for (const session of sessions) expect(session.meta).toEqual({ antigravity: {} });
 	});
 
 	it("applies config.json to the next session: none disables them with a prompt note, all clears the saved filter", async () => {
@@ -193,13 +200,13 @@ describe("Antigravity built-in tools", () => {
 			configure("none");
 			const first = await turn(runtime, [user("a")], "tools");
 			expect(sessionRequests().at(-1)).toMatchObject({ method: "session/new", meta: { antigravity: {
-				enabledTools: [], eagerMcpServers: [PI_MCP_SERVER_NAME], systemPrompt: { append: NATIVE_TOOLS_DISABLED_NOTE },
+				eagerMcpServers: [PI_MCP_SERVER_NAME], systemPrompt: { append: NATIVE_TOOLS_DISABLED_NOTE },
 			} } });
 
 			configure("all");
 			expect((await turn(runtime, [user("a"), first, user("b", 2)], "tools")).stopReason).toBe("stop");
 			expect(connections).toHaveLength(2);
-			expect(sessionRequests().at(-1)?.meta).toEqual({ antigravity: { disabledTools: [] } });
+			expect(sessionRequests().at(-1)?.meta).toEqual({ antigravity: {} });
 		} finally {
 			vi.unstubAllEnvs();
 		}
@@ -867,37 +874,36 @@ describe("tool projection diagnostics", () => {
 describe("live quota", () => {
 	afterEach(() => { vi.useRealTimers(); });
 
-	it("reads quota with a raw /usage prompt on its own short-lived connection", async () => {
-		const { runtime, connections, entries } = setup();
+	it("reads quota with the native usage command without a model prompt or ACP session", async () => {
+		const { runtime, connections, readUsage } = setup();
 		const quota = await runtime.account.quota(undefined);
 		expect(quota.groups.map((group) => group.displayName)).toEqual(["Gemini Models", "Claude and GPT models", "Gemini 4 Argon"]);
-		expect(entries().filter((entry) => entry.method === "session/prompt").map((entry) => entry.prompt))
-			.toEqual([[{ type: "text", text: "/usage" }]]);
-		await connections[0]!.process.exited;
+		expect(readUsage).toHaveBeenCalledTimes(1);
+		expect(connections).toEqual([]);
 		expect((await runtime.snapshot()).bindings).toBe(0);
 	});
 
 	it("caches a snapshot for 60 seconds and shares one request between concurrent callers", async () => {
 		vi.useFakeTimers({ toFake: ["Date"] });
-		const { runtime, connections } = setup();
+		const { runtime, readUsage } = setup();
 		const [first, second] = await Promise.all([runtime.account.quota(undefined), runtime.account.quota(undefined)]);
 		expect(second).toBe(first);
 		expect(await runtime.account.quota(undefined)).toBe(first);
-		expect(connections).toHaveLength(1);
+		expect(readUsage).toHaveBeenCalledTimes(1);
 
 		vi.advanceTimersByTime(61_000);
 		await runtime.account.quota(undefined);
-		expect(connections).toHaveLength(2);
+		expect(readUsage).toHaveBeenCalledTimes(2);
 	});
 
 	it("drops the cached snapshot on logout", async () => {
-		const { root, runtime, connections } = setup();
+		const { root, runtime, readUsage } = setup();
 		vi.stubEnv("GEMINI_HOME", path.join(root, "gemini"));
 		try {
 			await runtime.account.quota(undefined);
 			await runtime.logout();
 			await runtime.account.quota(undefined);
-			expect(connections).toHaveLength(2);
+			expect(readUsage).toHaveBeenCalledTimes(2);
 		} finally {
 			vi.unstubAllEnvs();
 		}
@@ -924,21 +930,21 @@ describe("live quota", () => {
 	});
 
 	it("does not cache a failed quota read", async () => {
-		const { runtime, connections } = setup("usage-unavailable");
+		const { runtime, readUsage } = setup("usage-unavailable");
 		await expect(runtime.account.quota(undefined)).rejects.toThrow("Unable to retrieve quota status (backend unavailable)");
 		await expect(runtime.account.quota(undefined)).rejects.toThrow("no quota groups");
-		expect(connections).toHaveLength(2);
+		expect(readUsage).toHaveBeenCalledTimes(2);
 	});
 
 	it("rejects an aborted caller without cancelling the shared request", async () => {
-		const { runtime, connections } = setup();
+		const { runtime, readUsage } = setup();
 		const controller = new AbortController();
 		const aborted = runtime.account.quota(undefined, controller.signal);
 		const shared = runtime.account.quota(undefined);
 		controller.abort();
 		await expect(aborted).rejects.toThrow("aborted");
 		expect((await shared).groups).toHaveLength(3);
-		expect(connections).toHaveLength(1);
+		expect(readUsage).toHaveBeenCalledTimes(1);
 	});
 
 	it("rejects a cached quota read after close", async () => {
@@ -999,7 +1005,7 @@ describe("live quota", () => {
 describe("throwaway conversations", () => {
 	const userSid = "0f8fad5b-d9cb-469f-a165-70867728950e";
 	function conversationsIn(root: string, sids: "uuid" | "plain" = "uuid") {
-		const acp = path.join(root, "gemini", "antigravity-acp");
+		const acp = path.join(root, "gemini", "pi-antigravity-acp");
 		const conversations = path.join(acp, "conversations");
 		fs.mkdirSync(conversations, { recursive: true });
 		for (const suffix of [".db", ".db-shm", ".db-wal", ".meta"]) fs.writeFileSync(path.join(conversations, userSid + suffix), "user");
@@ -1014,11 +1020,11 @@ describe("throwaway conversations", () => {
 	const userFiles = [".db", ".db-shm", ".db-wal", ".meta"].map((suffix) => userSid + suffix).sort();
 	afterEach(() => { vi.unstubAllEnvs(); });
 
-	it("removes the conversation a quota read creates and nothing else", async () => {
+	it("does not create or alter conversations while reading quota", async () => {
 		const { root, runtime, connections } = setup();
 		const store = conversationsIn(root);
 		expect((await runtime.account.quota(undefined)).groups).toHaveLength(3);
-		await connections[0]!.process.exited;
+		expect(connections).toEqual([]);
 		expect(store.files()).toEqual(userFiles);
 		expect(store.token()).toBe(true);
 	});
@@ -1030,18 +1036,18 @@ describe("throwaway conversations", () => {
 		const afterTurn = store.files();
 		expect(afterTurn).toHaveLength(8);
 		await runtime.account.quota(undefined);
-		await connections.at(-1)!.process.exited;
+		expect(connections).toHaveLength(1);
 		expect(store.files()).toEqual(afterTurn);
 	});
 
-	it("deletes nothing for a session id that is not a UUID", async () => {
-		const { root, runtime, connections } = setup();
+	it("deletes nothing for a session id that is not a UUID", () => {
+		const { root } = setup();
 		const store = conversationsIn(root, "plain");
-		await runtime.account.quota(undefined);
-		await connections[0]!.process.exited;
+		const directory = path.join(root, "gemini", "pi-antigravity-acp");
+		for (const suffix of [".db", ".db-shm", ".db-wal", ".meta"]) fs.writeFileSync(path.join(directory, "conversations", "fake-session" + suffix), "fixture");
+		removeConversation("fake-session", directory);
 		expect(store.files()).toEqual([...userFiles, "fake-session.db", "fake-session.db-shm", "fake-session.db-wal", "fake-session.meta"].sort());
-	});
-});
+	});});
 
 describe("bridged update cleanliness and generated skill cleanup", () => {
 	afterEach(() => {

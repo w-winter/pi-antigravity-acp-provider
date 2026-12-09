@@ -8,7 +8,7 @@ The documents separate observed facts, decisions, and planned work so future ups
 |---|---|
 | [ANTIGRAVITY-MIGRATION.md](ANTIGRAVITY-MIGRATION.md) | Current runtime/auth architecture and live validation |
 | [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) | Implemented beta surface and remaining 1.0 release gates |
-| [RUNTIME-UPDATES.md](RUNTIME-UPDATES.md) | Signed runtime catalog, automatic update policy, and maintainer workflow |
+| [RUNTIME-UPDATES.md](RUNTIME-UPDATES.md) | The provider's own `agy` runtime, its verification, update checks, and moving to a newer release |
 | [FORK-REVIEW.md](FORK-REVIEW.md) | Selective reliability improvements, fork attribution, deliberate exclusions and validation boundaries |
 | [MAINTENANCE.md](MAINTENANCE.md) | Supported dependency versions, CI, profiles, release checklist, and branch-protection follow-up |
 | [EXECUTIVE-SUMMARY.md](EXECUTIVE-SUMMARY.md) | Recommendation, scope, and decisive tradeoffs |

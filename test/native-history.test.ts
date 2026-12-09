@@ -213,6 +213,68 @@ describe("native history store", () => {
 		expect(fs.readFileSync(childArtifact, "utf8")).toBe("LARGE RESULT");
 	});
 
+	it("copies a CLI trajectory whose native ID differs from its conversation ID", async () => {
+		const native = store();
+		const parent = randomUUID();
+		const trajectory = randomUUID();
+		await native.materialize({ destinationId: parent, cwd: "/work", prefix: undefined, records: [userRecord(`Reference ${trajectory}`), replyRecord("a")] });
+		const db = new DatabaseSync(path.join(native.conversations, `${parent}.db`));
+		try {
+			db.prepare("UPDATE trajectory_meta SET trajectory_id = ?").run(trajectory);
+			const tree: FieldTree = { [FIELD.step.metadata]: { [FIELD.stepMetadata.sourceTrajectoryStepInfo]: { [FIELD.sourceTrajectoryStepInfo.trajectoryId]: true } } };
+			for (const row of db.prepare("SELECT idx, step_payload FROM steps").all()) {
+				const payload = rewriteFields(bytes(row.step_payload), tree, () => Buffer.from(trajectory));
+				db.prepare("UPDATE steps SET step_payload = ? WHERE idx = ?").run(payload, Number(row.idx));
+			}
+		} finally { db.close(); }
+		expect((await native.inspectSource(parent)).copyLimit).toBe(2);
+		const child = randomUUID();
+		await native.materialize({ destinationId: child, cwd: "/work", prefix: { sourceId: parent, boundary: { steps: 2, generators: 0, executors: 0 } }, records: [] });
+		const copied = rows(native, child);
+		expect(copied.meta).toEqual([{ trajectory_id: child, cascade_id: child, trajectory_type: 4 }]);
+		expect(text(copied.steps[0]!.step_payload, [FIELD.step.userInput, FIELD.userInput.userResponse])).toEqual([`Reference ${trajectory}`]);
+		expect(text(copied.steps[0]!.step_payload, [FIELD.step.metadata, FIELD.stepMetadata.sourceTrajectoryStepInfo, FIELD.sourceTrajectoryStepInfo.trajectoryId])).toEqual([child]);
+	});
+
+	it("relocates the typed recipient of a CLI restart notice without losing the notice", async () => {
+		const native = store();
+		const parent = randomUUID();
+		await native.materialize({ destinationId: parent, cwd: "/work", prefix: undefined, records: [userRecord("q"), replyRecord("a")] });
+		const db = new DatabaseSync(path.join(native.conversations, `${parent}.db`));
+		const payload = new ProtoWriter().varint(FIELD.step.type, STEP_TYPE.systemMessage).varint(FIELD.step.status, 3)
+			.bytes(FIELD.step.systemMessage, new ProtoWriter().string(FIELD.systemMessage.message, "The previous process stopped.")
+				.bytes(FIELD.systemMessage.agentMessage, new ProtoWriter().string(FIELD.agentMessage.recipient, parent).finish()).finish()).finish();
+		try { db.prepare("INSERT INTO steps (idx, step_type, status, step_payload) VALUES (2, ?, 3, ?)").run(STEP_TYPE.systemMessage, payload); } finally { db.close(); }
+		expect((await native.inspectSource(parent)).copyLimit).toBe(3);
+		const child = randomUUID();
+		await native.materialize({ destinationId: child, cwd: "/work", prefix: { sourceId: parent, boundary: { steps: 3, generators: 0, executors: 0 } }, records: [] });
+		const notice = rows(native, child).steps[2]!.step_payload;
+		expect(text(notice, [FIELD.step.systemMessage, FIELD.systemMessage.agentMessage, FIELD.agentMessage.recipient])).toEqual([child]);
+		expect(text(notice, [FIELD.step.systemMessage, FIELD.systemMessage.message])).toEqual(["The previous process stopped."]);
+	});
+
+	it("copies a generic CLI tool result through its temporary Gemini-home alias", async () => {
+		const native = store();
+		const parent = randomUUID();
+		await native.materialize({ destinationId: parent, cwd: "/work", prefix: undefined, records: [userRecord("q")] });
+		const relative = "steps/1/output.txt";
+		const artifact = path.join(native.directory, "brain", parent, relative);
+		fs.mkdirSync(path.dirname(artifact), { recursive: true });
+		fs.writeFileSync(artifact, "GENERIC_RESULT");
+		const alias = path.join(os.tmpdir(), "pi-antigravity-home-expired", path.basename(native.directory), "brain", parent, relative);
+		const payload = new ProtoWriter().varint(FIELD.step.type, STEP_TYPE.generic).varint(FIELD.step.status, 3)
+			.bytes(FIELD.step.generic, new ProtoWriter().bytes(FIELD.generic.result, new ProtoWriter()
+				.string(FIELD.genericResult.result, "GENERIC_RESULT").string(FIELD.genericResult.fullOutputUri, pathToFileURL(alias).href).finish()).finish()).finish();
+		const db = new DatabaseSync(path.join(native.conversations, `${parent}.db`));
+		try { db.prepare("INSERT INTO steps (idx, step_type, status, step_payload) VALUES (1, ?, 3, ?)").run(STEP_TYPE.generic, payload); } finally { db.close(); }
+		expect((await native.inspectSource(parent)).copyLimit).toBe(2);
+		const child = randomUUID();
+		await native.materialize({ destinationId: child, cwd: "/work", prefix: { sourceId: parent, boundary: { steps: 2, generators: 0, executors: 0 } }, records: [] });
+		const copied = path.join(native.directory, "brain", child, relative);
+		expect(fs.readFileSync(copied, "utf8")).toBe("GENERIC_RESULT");
+		expect(text(rows(native, child).steps[1]!.step_payload, [FIELD.step.generic, FIELD.generic.result, FIELD.genericResult.fullOutputUri])).toEqual([pathToFileURL(copied).href]);
+	});
+
 	it("stops copies before the first subagent spawn, whose conversation the source shares", async () => {
 		const native = store();
 		const parent = randomUUID();

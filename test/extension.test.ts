@@ -7,7 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { testHistory, type TestHistory } from "./helpers/native-history.js";
 import { AntigravityAcpConnection } from "../src/acp/connection.js";
 import { AntigravityAcpError } from "../src/acp/errors.js";
-import * as runtimeManifest from "../src/acp/runtime-manifest.js";
 import { parseUsageQuota } from "../src/acp/usage-quota.js";
 import { QUOTA_REQUEST_CHANNEL } from "../src/constants.js";
 import { PERMISSION_TOOL_NAME } from "../src/runtime.js";
@@ -235,62 +234,32 @@ describe("extension entry point", () => {
 		expect(loadConfig()).toEqual({ permissions: "auto_edit", runtimeUpdates: "notify", toolActivity: "off", nativeTools: "all" });
 	});
 
-	it("warns about a waiting release across update modes and reports it in doctor", async () => {
+	it("warns once about each unqualified CLI release across update modes and reports it in doctor", async () => {
 		const platform = process.platform;
 		const arch = process.arch;
 		Object.defineProperty(process, "platform", { value: "darwin" });
 		Object.defineProperty(process, "arch", { value: "arm64" });
-		vi.stubEnv("AGY_ACP_BIN", "");
-		vi.stubEnv("PATH", "");
-		const key = "darwin-aarch64";
-		const manifest = runtimeManifest.readBundledRuntimeManifest();
-		const waiting = (version: string) => ({
-			version,
-			platforms: { [key]: {
-				...runtimeManifest.latestManifestRelease(manifest).platforms[key]!,
-				archive: `https://dl.google.com/agy-extensions/releases/agy-acp-server-${version}-darwin-aarch64.zip`,
-			} },
-		});
-		let release = waiting("1.5.2");
-		const trusted = () => ({ ...manifest, releases: [...manifest.releases, release] });
-		// Each load() imports a fresh module graph, so trust the test release in that graph's manifest parser.
-		const trustWaitingRelease = async () => {
-			const loadedManifest = await import("../src/acp/runtime-manifest.js");
-			vi.spyOn(loadedManifest, "parseTrustedRuntimeManifest").mockImplementation((text) =>
-				text === JSON.stringify(trusted()) ? trusted() : runtimeManifest.parseTrustedRuntimeManifest(text));
-		};
-		vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url) => {
-			if (url === runtimeManifest.RUNTIME_MANIFEST_URL) return new Response(JSON.stringify(trusted()));
-			if (String(url).endsWith("/antigravity-acp/agent.json")) {
-				return Response.json({
-					version: release.version,
-					distribution: { binary: { [key]: { archive: release.platforms[key]!.archive } } },
-				});
-			}
-			throw new Error(`Unexpected download: ${String(url)}`);
-		}));
+		let waitingVersion = "99.0.0";
+		vi.stubGlobal("fetch", vi.fn<typeof fetch>(async () => Response.json({
+			version: waitingVersion, url: "https://storage.googleapis.com/antigravity-public/waiting.tar.gz", sha512: "a".repeat(128),
+		})));
 		try {
 			const first = await load("automatic");
-			await trustWaitingRelease();
 			await first.pi.emit("session_start", {}, first.ctx);
-			expect(first.ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("1.5.2 is available but awaits"), "warning");
-
+			expect(first.ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("99.0.0 is available but awaits"), "warning");
 			const manual = await load("manual");
-			await trustWaitingRelease();
 			const { saveRuntimeUpdateMode } = await import("../src/config.js");
 			const { checkAntigravityAcpUpdate } = await import("../src/acp/setup.js");
 			saveRuntimeUpdateMode("manual");
 			await manual.pi.emit("session_start", {}, manual.ctx);
 			expect(manual.ctx.ui.notify).not.toHaveBeenCalled();
-
-			release = waiting("1.5.3");
+			waitingVersion = "99.0.1";
 			await checkAntigravityAcpUpdate(true);
 			await manual.pi.emit("session_start", {}, manual.ctx);
-			expect(manual.ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("1.5.3 is available but awaits"), "warning");
-
-			// SAFETY: the fake context provides every field the doctor command reads.
+			expect(manual.ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("99.0.1 is available but awaits"), "warning");
+			// SAFETY: the fake context supplies every field the doctor command reads.
 			await manual.pi.commands.get("antigravity-acp")!.handler("doctor", manual.ctx as never);
-			expect(manual.ctx.ui.notify.mock.calls.at(-1)?.[0]).toContain("pending=1.5.3");
+			expect(manual.ctx.ui.notify.mock.calls.at(-1)?.[0]).toContain("pending=99.0.1");
 		} finally {
 			Object.defineProperty(process, "platform", { value: platform });
 			Object.defineProperty(process, "arch", { value: arch });

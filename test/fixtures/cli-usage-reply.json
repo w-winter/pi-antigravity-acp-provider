@@ -1,0 +1,18 @@
+{
+  "command": {
+    "name": "usage",
+    "data": {
+      "groups": [
+        { "name": "Gemini Models", "buckets": [
+          { "window": "weekly", "remaining_fraction": 0.75, "reset_time": "2026-01-12T18:00:00Z" },
+          { "window": "5h", "remaining_fraction": 0.9, "reset_time": "2026-01-08T04:30:00Z" }
+        ] },
+        { "name": "Claude and GPT models", "buckets": [
+          { "window": "weekly", "remaining_fraction": 0.6, "reset_time": "2026-01-14T09:15:00Z" },
+          { "window": "5h", "remaining_fraction": 1, "reset_time": "2026-01-08T06:45:00Z" }
+        ] },
+        { "name": "Gemini 4 Argon", "buckets": [{ "window": "Gemini 4 Argon Weekly Limit", "remaining_fraction": 0.4, "reset_time": "2026-01-13T12:00:00Z" }] }
+      ]
+    }
+  }
+}

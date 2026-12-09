@@ -30,8 +30,8 @@ describe("model selection integration", () => {
 			}
 			await acp.setModel(session.sessionId, "gemini-b-low");
 			await acp.setModel(session.sessionId, "gemini-b-medium");
-			expect(sessionModels(await acp.resumeSession(session.sessionId, process.cwd(), [], { disabledTools: [] }))?.currentModelId).toBe("gemini-b-medium");
-			expect(sessionModels(await acp.loadSession(session.sessionId, process.cwd(), [], { disabledTools: [] }))?.currentModelId).toBe("gemini-b-medium");
+			expect(sessionModels(await acp.resumeSession(session.sessionId, process.cwd(), [], {}))?.currentModelId).toBe("gemini-b-medium");
+			expect(sessionModels(await acp.loadSession(session.sessionId, process.cwd(), [], {}))?.currentModelId).toBe("gemini-b-medium");
 		} finally { await acp.close(); }
 	});
 
@@ -51,7 +51,7 @@ describe("model selection integration", () => {
 		try {
 			const session = await acp.newSession(process.cwd());
 			await acp.setModel(session.sessionId, "gemini-b-low");
-			expect(sessionModels(await acp.resumeSession(session.sessionId, process.cwd(), [], { disabledTools: [] }))?.currentModelId).toBe("gemini-b-low");
+			expect(sessionModels(await acp.resumeSession(session.sessionId, process.cwd(), [], {}))?.currentModelId).toBe("gemini-b-low");
 		} finally { await acp.close(); }
 	});
 

@@ -6,6 +6,9 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 
 import { AntigravityAcpError } from "./acp/errors.js";
+import { AntigravityAcpConnection, type AntigravityConnectionOptions } from "./acp/connection.js";
+import { authenticateForCredential } from "./account.js";
+import type { NativeToolsMode, PermissionMode } from "./config.js";
 import { HistoryEventLog } from "./acp/history-events.js";
 import { NativeWriterClaims, type WriterClaim } from "./acp/native-lease.js";
 import {
@@ -44,13 +47,21 @@ export interface NativeHistoryBackend {
 	identity(): RuntimeIdentity;
 	counts(nativeSessionId: string): NativeBoundary;
 	inspectSource(nativeSessionId: string): Promise<SourceInspection>;
-	materialize(request: MaterializeRequest): Promise<void>;
+	materialize(request: MaterializeRequest, policy: NativeSessionPolicy, signal?: AbortSignal): Promise<void>;
 	discard(nativeSessionId: string): void;
 	acquire(nativeSessionId: string): WriterClaim | undefined;
 	release(claim: WriterClaim): void;
 }
 
-export function createNativeHistoryBackend(): NativeHistoryBackend {
+export interface NativeSessionPolicy {
+	nativeTools: NativeToolsMode;
+	permissionMode: PermissionMode;
+	apiKey: string | undefined;
+}
+
+export function createNativeHistoryBackend(
+	connectionFactory: (options: AntigravityConnectionOptions) => AntigravityAcpConnection = (options) => new AntigravityAcpConnection(options),
+): NativeHistoryBackend {
 	const store = new NativeHistoryStore();
 	const claims = new NativeWriterClaims(store.directory);
 	return {
@@ -62,7 +73,30 @@ export function createNativeHistoryBackend(): NativeHistoryBackend {
 		},
 		counts: (id) => store.counts(id),
 		inspectSource: (id) => store.inspectSource(id),
-		materialize: (request) => store.materialize(request),
+		async materialize(request, policy, signal) {
+			// agy persists an agent configuration only for the private agent; its standard agent needs none.
+			if (policy.nativeTools === "all") return store.materialize(request);
+			const connection = connectionFactory({ cwd: request.cwd, nativeTools: policy.nativeTools, permissionMode: policy.permissionMode });
+			let bootstrapId: string | undefined;
+			let claim: WriterClaim | undefined;
+			try {
+				const initialized = await connection.initialize(signal);
+				await authenticateForCredential(connection, initialized, policy.apiKey, signal);
+				bootstrapId = (await connection.newSession(request.cwd, signal)).sessionId;
+				claim = claims.acquire(bootstrapId);
+				if (!claim) throw new AntigravityAcpError("history_conflict", "Cannot claim the agent-configuration bootstrap conversation");
+				await connection.close();
+				if (connection.process.alive) throw new AntigravityAcpError("history_conflict", "Agent-configuration writer did not stop");
+				if (signal?.aborted) throw new AntigravityAcpError("aborted", "History preparation was cancelled");
+				await store.materialize(request, store.agentConfiguration(bootstrapId));
+			} finally {
+				await connection.close();
+				if (bootstrapId && !connection.process.alive) {
+					store.discard(bootstrapId);
+					if (claim) claims.release(claim);
+				}
+			}
+		},
 		discard: (id) => store.discard(id),
 		acquire: (id) => claims.acquire(id),
 		release: (claim) => claims.release(claim),
@@ -190,6 +224,8 @@ export class HistorySync {
 			digest: claims.digest(prior.length),
 			instructions: chosen ? chosen.receipt.instructions : null,
 			boundary: { ...boundary, steps: boundary.steps + records.length },
+			// Imported records were never sent to a model; only the copied prefix is measured.
+			measured: chosen ? chosen.receipt.measured : null,
 			at: Date.now(),
 		};
 		const replies = countReplies(remainder, PROVIDER_ID);
@@ -243,12 +279,15 @@ export class HistorySync {
 	}
 
 	/** Records that the native history now holds `count` Pi messages ending with `reply`. */
-	recordTurn(state: GenerationState, ledger: TurnLedger, reply: AssistantMessage): void {
+	/** `contextTokens` is the reply's `usage_update.used`, or undefined when the turn reported none. */
+	recordTurn(state: GenerationState, ledger: TurnLedger, reply: AssistantMessage, contextTokens: number | undefined): void {
+		const count = ledger.count + 1;
 		const receipt: HistoryReceipt = {
-			count: ledger.count + 1,
+			count,
 			digest: extendDigest(ledger.digest, reply),
 			instructions: ledger.instructions,
 			boundary: this.history.native.counts(state.record.nativeSessionId),
+			measured: contextTokens === undefined ? state.tip.measured : { tokens: contextTokens, count },
 			at: Date.now(),
 		};
 		state.tip = receipt;
@@ -379,7 +418,7 @@ export function alreadyDelivered(ledger: TurnLedger | undefined, messages: reado
 }
 
 export function freshTip(): HistoryReceipt {
-	return { count: 0, digest: EMPTY_HISTORY_DIGEST, instructions: null, boundary: { steps: 0, generators: 0, executors: 0 }, at: Date.now() };
+	return { count: 0, digest: EMPTY_HISTORY_DIGEST, instructions: null, boundary: { steps: 0, generators: 0, executors: 0 }, measured: null, at: Date.now() };
 }
 
 function sameBoundary(left: NativeBoundary, right: NativeBoundary): boolean {

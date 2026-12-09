@@ -6,6 +6,7 @@
 - Node.js 22.19.0 and 24 are checked in CI. Node declarations track the 24.x line.
 - ACP SDK 2.6.0 / protocol 1 (not experimental ACP v2), using the full-v1 `/unstable` entrypoint for draft usage and session lifecycle fields. Both stable configuration selectors and older official Antigravity model APIs are supported and validated.
 - Host-provided Pi packages remain wildcard peers and are not bundled, following Pi's package contract. The README's compatibility statement defines tested support.
+- Google's `agy` CLI 1.5.27 on Apple silicon macOS, the release defined by `QUALIFIED_CLI_RELEASE`. See [RUNTIME-UPDATES.md](RUNTIME-UPDATES.md).
 
 ## Dependency updates
 
@@ -19,26 +20,26 @@ ACP SDK 2.x removes `ClientSideConnection`. The provider uses `client().onReques
 
 TypeScript 7.0.2 is supported. The multiprocess session-store tests bundle the actual implementation with explicitly declared esbuild, avoiding removed compiler APIs while retaining independent process lock contention. Node 26 declarations are intentionally excluded until that runtime is supported.
 
-## Native history qualification
+## Qualifying an agy release
 
-Run the native history experiments on Apple silicon macOS with a pinned Antigravity ACP runtime and the descriptor set extracted from the same release. The qualification script uses `protobufjs` to inspect and encode fixture records and `ws` to connect to the native harness. Both are development dependencies.
+A release qualifies when all of these hold:
 
-```bash
-PI_ANTIGRAVITY_NATIVE_ARTIFACTS=/absolute/path/to/an/existing/output-directory \
-PI_ANTIGRAVITY_NATIVE_BIN_DIR=/absolute/path/to/the/runtime/install \
-PI_ANTIGRAVITY_NATIVE_SCHEMA_DIR=/absolute/path/to/the/same/release/descriptor-export \
-npm run test:native-history
-```
+- Antigravity loads the conversations that the provider copies and imports.
+- The tool controls behind `"nativeTools": "none"` still work.
+- The provider's context window stays below the release's compaction point.
 
-Use an install directory containing both `agy_acp_server.par` and `localharness_external`. Supply a descriptor export with `source-manifest.json` and a `schemas/` directory of protobuf descriptor JSON files. The manifest's `version` selects the release, and the script checks both executables against that release's hashes in its `pinnedBinaries` table, then records the descriptor hashes in the run manifest. Add a release to that table with the hashes of the executables extracted from Google's signed archive.
+Qualification runs on Apple silicon macOS with a signed-in account and uses real model turns.
 
-Each run uses a synthetic home and workspace. The runtime sends model and tool requests to a loopback fixture and writes its state into the run directory. Check `assertions.json` for completed checks and any failure, and `model-requests.jsonl` and `tool-executions.jsonl` for the evidence. The parallel batch check compares an import already in call order with one whose results are put in call order during import.
+1. Read the candidate's archive URL from Google's `agy` release manifest (the `LATEST_URL` in `src/acp/cli-runtime.ts`), download the archive, and compute its SHA-512 and the SHA-256 of its `antigravity` binary.
+2. Put them in `QUALIFIED_CLI_RELEASE` with the version and a new `contractId`, then install the release with `/antigravity-acp update`.
+3. Run `npm run check`, then `PI_ANTIGRAVITY_LIVE_ARTIFACTS=/absolute/output/directory npm run test:qualify` once with `"nativeTools": "all"` and once with `"none"`. The tests read the provider configuration from `PI_CODING_AGENT_DIR`, so point it at a directory whose `antigravity-acp-provider/config.json` sets each value. These tests fork a conversation, alternate `/tree` branches, reopen both sessions, import compacted, other-provider, image and interrupted parallel history, continue a Gemini conversation on Claude, and check that `"none"` leaves only Pi's tools and adds the prompt note. They use a temporary provider catalogue and delete every conversation they create. The output directory receives a JSON record of each turn. Fix any failing encoding in `src/acp/native-history.ts` and `src/acp/native-contract.ts`.
+4. Check the compaction point. Each request record Antigravity writes to a conversation's `gen_metadata` table states the model's compaction limit, which is 512,000 tokens for Gemini 4 models in 1.5.27. If it changed, grow a conversation through `agy acp` in steps until Antigravity writes a checkpoint step (step type 23), and set `CONTEXT_WINDOW` in `src/models.ts` below the largest request that did not compact. In 1.5.27, a 500,277-token request did not compact and one of about 508,000 tokens did, so the window is 492,000.
 
-The assistant import check verifies that text and attributed thinking retain their relative order, followed by tool calls and their paired results. See the [1.5.0 qualification record](plans/session-branching-native-contract-1.5.0.md) for the tested layouts.
+Each conversation the provider creates records the contract it was written under, and the planner copies only from conversations of the active contract, so the first prompt of each session after a runtime change imports its selected history in full.
 
-The test bundles the provider's own importer and native store from `src/` with esbuild and runs them against the runtime after the fixture checks. Those final checks restore an import built by `importRecords` and `NativeHistoryStore`, and a copy of an ACP-created conversation plus an imported tail. A change to either module needs a passing run.
+### Standalone ACP server tooling
 
-To qualify another runtime build, run the suite with that build's executables and descriptor export, fix any failing encoding, and add an entry to `QUALIFIED_RUNTIMES` in `src/acp/native-contract.ts` with the release version, platform key, signed archive SHA-256 and a new `contractId`. The updater installs only builds listed there. Each generation records the contract it was written under, and the planner copies only from generations of the active contract, so the first prompt of each session after a runtime change imports its selected history in full.
+The repository still holds the tooling for the standalone Antigravity ACP server (`agy_acp_server.par` with `localharness_external`), which earlier versions of the provider ran. The `agy` runtime uses none of it. `npm run test:native-history` drives that server's native harness, as recorded in the [1.5.0 qualification record](plans/session-branching-native-contract-1.5.0.md). The signed `runtime-manifest.json` catalog, `npm run refresh:runtime-manifest`, `npm run sign:runtime-manifest` and the daily `update-runtime-manifest.yml` workflow publish that server's releases.
 
 ## Profiles
 
@@ -54,7 +55,7 @@ To qualify another runtime build, run the suite with that build's executables an
 
 ## Protected runtime publication
 
-The `main CI` ruleset requires a PR, an up-to-date base, successful `Check (22.19.0)` and `Check (24)` jobs from GitHub Actions, linear history, and no force pushes or deletion. No actor bypasses these rules. The older disabled `gitrules` ruleset remains unchanged.
+This section covers the standalone server's signed catalog, which the `agy` runtime does not read. The `main CI` ruleset requires a PR, an up-to-date base, successful `Check (22.19.0)` and `Check (24)` jobs from GitHub Actions, linear history, and no force pushes or deletion. No actor bypasses these rules. The older disabled `gitrules` ruleset remains unchanged.
 
 The daily updater publishes only `runtime-manifest.json` on a unique automation branch. It opens a PR, refreshes its base, explicitly dispatches `ci.yml`, verifies both real CI jobs on that exact head, and squash-merges through normal protection. Bot-token PR workflows are held for approval under GitHub's current policy. A separate dispatch-only CI reporting job therefore records each actual validation job's result and URL on the exact tested commit; missing/failed jobs are never reported as successful. Failed checks leave the signed PR open for inspection; no fabricated passes or direct main pushes are used.
 
