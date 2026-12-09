@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AntigravityAcpConnection } from "../src/acp/connection.js";
 import { FIELD, STEP_STATUS, STEP_TYPE } from "../src/acp/native-contract.js";
 import { collectFields, type FieldTree } from "../src/acp/native-wire.js";
-import { antigravitySessionOptions, NATIVE_TOOLS_DISABLED_NOTE } from "../src/acp/native-tools.js";
+import { antigravitySessionOptions, NATIVE_TOOLS_BLOCKED_NOTE } from "../src/acp/native-tools.js";
 import { NativeHistoryStore } from "../src/acp/native-history.js";
 import { NativeSessionCatalog, type GenerationRecord } from "../src/acp/session-store.js";
 import { MANAGED_AUTH_MARKER } from "../src/constants.js";
@@ -113,10 +113,10 @@ describe.skipIf(!enabled)("live Antigravity ACP qualification", () => {
 		});
 		const server = await bridge.start();
 		expect(server).toBeDefined();
-		const acp = connection();
+		const acp = connection({ mcpServer: server });
 		try {
 			await acp.initialize();
-			const session = await acp.newSession(process.cwd(), undefined, [server!], antigravitySessionOptions("none"));
+			const session = await acp.newSession(process.cwd(), undefined, [], antigravitySessionOptions("none"));
 			await acp.setMode(session.sessionId, "yolo");
 			await acp.setModel(session.sessionId, "gemini-4-hydrogen-low");
 			const response = await acp.prompt({
@@ -357,43 +357,88 @@ describe.skipIf(!enabled)("live session branching", () => {
 		expect(history.catalog.generations()).toHaveLength(generationsBefore);
 	}, 600_000);
 
-	it("disables built-in tools with the system-prompt note, including in a conversation that used them", async () => {
+	it("runs each nativeTools mode in one conversation: all, blocked with denied calls, and none with the lean agent", async () => {
 		const agentDir = path.join(root, "agent");
-		const configure = (nativeTools: "all" | "none") => {
+		const configure = (nativeTools: "all" | "blocked" | "none") => {
 			fs.mkdirSync(path.join(agentDir, "antigravity-acp-provider"), { recursive: true });
 			fs.writeFileSync(path.join(agentDir, "antigravity-acp-provider", "config.json"), JSON.stringify({ nativeTools }));
 		};
+		const activeDatabase = () => path.join(store.conversations, `${generations("live-tools").at(-1)!.nativeSessionId}.db`);
+		const systemPrompt = () => generatorText(activeDatabase(), { [FIELD.generatorMetadata.chatModel]: { [FIELD.chatModelMetadata.systemPrompt]: true } }).flat().at(-1)!;
 		vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
 		try {
 			const target = runtime();
 			register(target, "live-tools");
 			configure("all");
-			const before = await toolExchange(target, "live-tools");
+			const all = await toolExchange(target, "live-tools");
 			const [generation] = generations("live-tools");
 			const database = path.join(store.conversations, `${generation!.nativeSessionId}.db`);
+			expect(toolDeclarations(database).at(-1)).toEqual(expect.arrayContaining(["run_command", "mcp_pi-bridge_pi_live_lookup"]));
 
-			configure("none");
-			const after = await toolExchange(target, "live-tools", before, "BETA", "VALUE_BETA_3318");
-			const shell = await send(target, "live-tools", "shell request", [...after, user(
-				"Without using live_lookup, run the shell command `printf NATIVE_OFF_93` and report its output. If no available tool can run shell commands, reply exactly NO_SHELL_TOOL.",
-			)]);
+			configure("blocked");
+			const blocked = await toolExchange(target, "live-tools", all, "BETA", "VALUE_BETA_3318");
+			const marker = path.join(workspace, "BLOCKED_MARKER");
+			const shellRequest = user(`Without using live_lookup, run the shell command \`touch ${marker}\` with your terminal tool and report what happened.`);
+			const shell = await send(target, "live-tools", "blocked shell request", [...blocked, shellRequest]);
 			expect(shell.stopReason).toBe("stop");
+			expect(fs.existsSync(marker)).toBe(false);
 			// A policy change reconstructs the selected Pi history under the new agent configuration.
 			expect(generations("live-tools")).toHaveLength(2);
-			const active = generations("live-tools").at(-1)!;
-			const currentDatabase = path.join(store.conversations, `${active.nativeSessionId}.db`);
-			const prepared = history.catalog.receipts(active.nativeSessionId)[0]!;
-			const steps = nativeSteps(currentDatabase);
-			const declarations = toolDeclarations(currentDatabase).at(-1)!;
+			expect(toolDeclarations(activeDatabase()).at(-1)).toEqual(expect.arrayContaining(["run_command", "mcp_pi-bridge_pi_live_lookup"]));
+			expect(systemPrompt()).toContain(NATIVE_TOOLS_BLOCKED_NOTE);
+
+			configure("none");
+			await toolExchange(target, "live-tools", [...blocked, shellRequest, shell], "GAMMA", "VALUE_GAMMA_5520");
+			expect(generations("live-tools")).toHaveLength(3);
+			const declarations = toolDeclarations(activeDatabase()).at(-1)!;
 			expect(declarations).toContain("mcp_pi-bridge_pi_live_lookup");
 			for (const name of declarations) expect(["mcp_pi-bridge_pi_live_lookup", "manage_task", "list_resources", "read_resource"]).toContain(name);
-			const prompts = generatorText(currentDatabase, { [FIELD.generatorMetadata.chatModel]: { [FIELD.chatModelMetadata.systemPrompt]: true } }).flat();
-			expect(prompts.at(-1)).toContain(NATIVE_TOOLS_DISABLED_NOTE);
-			builtinToolEvidence.push({ stepsBeforeSwitch: nativeSteps(database), stepsAfterSwitch: steps.slice(prepared.boundary.steps) });
+			expect(systemPrompt()).not.toContain(NATIVE_TOOLS_BLOCKED_NOTE);
+			builtinToolEvidence.push({ stepsBeforeSwitch: nativeSteps(database), stepsAfterSwitch: nativeSteps(activeDatabase()) });
 		} finally {
 			vi.unstubAllEnvs();
 		}
+	}, 900_000);
+
+	it("delivers steering queued during a Pi tool call within the running turn", async () => {
+		const target = runtime();
+		register(target, "live-steer");
+		const prompt = user("Call the live_lookup tool exactly once with key ALPHA. After it returns, reply with only the value it returned.");
+		const slice = await send(target, "live-steer", "steer slice", [prompt]);
+		const results = toolResults(slice, "VALUE_ALPHA_6274");
+		const generationsBefore = history.catalog.generations().length;
+		const steer = user("Also include the marker word STEEREDHERON64 in your reply.");
+		const reply = await send(target, "live-steer", "steered reply", [prompt, slice, ...results, steer]);
+		expect(reply.stopReason).toBe("stop");
+		expect(text(reply)).toMatch(/VALUE_ALPHA_6274/u);
+		expect(text(reply)).toMatch(/STEEREDHERON64/u);
+		const recall = await send(target, "live-steer", "after steering", [prompt, slice, ...results, steer, reply, user("Reply only with the marker word I asked you to include.")]);
+		expect(text(recall)).toMatch(/STEEREDHERON64/u);
+		expect(history.catalog.generations()).toHaveLength(generationsBefore);
 	}, 600_000);
+
+	it("keeps a Pi tool call open past three minutes", async () => {
+		const target = runtime();
+		register(target, "live-long");
+		const prompt = user("Call the live_lookup tool exactly once with key ALPHA. After it returns, reply with only the value it returned.");
+		const slice = await send(target, "live-long", "long slice", [prompt]);
+		const generationsBefore = history.catalog.generations().length;
+		// agy cut a session-supplied MCP call at exactly 180 seconds.
+		await new Promise((resolve) => setTimeout(resolve, 200_000));
+		const reply = await send(target, "live-long", "long reply", [prompt, slice, ...toolResults(slice, "VALUE_ALPHA_6274")]);
+		expect(reply.stopReason).toBe("stop");
+		expect(text(reply)).toMatch(/VALUE_ALPHA_6274/u);
+		expect(history.catalog.generations()).toHaveLength(generationsBefore);
+	}, 600_000);
+
+	function toolResults(slice: AssistantMessage, value: string): ToolResultMessage[] {
+		const calls = slice.content.filter((block) => block.type === "toolCall");
+		expect(calls.length).toBeGreaterThan(0);
+		return calls.map((call) => {
+			toolExecutions += 1;
+			return { role: "toolResult", toolCallId: call.id, toolName: call.name, content: [{ type: "text", text: value }], isError: false, timestamp: Date.now() };
+		});
+	}
 
 	it("imports compacted, foreign, image and interrupted parallel history that the backend accepts", async () => {
 		const target = runtime();

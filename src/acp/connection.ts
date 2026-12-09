@@ -23,7 +23,7 @@ import { abortError, AntigravityAcpError, redact } from "./errors.js";
 import { cliModeFor, normalizeCliPolicy } from "./cli-policy.js";
 import type { PermissionMode } from "../config.js";
 import type { AntigravitySessionOptions } from "./native-tools.js";
-import { AntigravityProcess, type AntigravityProcessOptions } from "./process.js";
+import { AntigravityProcess, type AntigravityProcessOptions, type HttpMcpServer } from "./process.js";
 import { PromptWatchdog } from "./prompt-watchdog.js";
 import { ResourceExhaustionTracker } from "./quota.js";
 import {
@@ -45,7 +45,9 @@ export interface AntigravityConnectionHandlers {
 	onPermission?: (request: RequestPermissionRequest) => Promise<RequestPermissionResponse>;
 }
 
-export interface AntigravityConnectionOptions extends AntigravityProcessOptions {
+export interface AntigravityConnectionOptions extends Omit<AntigravityProcessOptions, "mcpServer"> {
+	/** Pi's tool server. One call to it may last as long as the work-inactivity window. */
+	mcpServer?: HttpMcpServer | undefined;
 	handlers?: AntigravityConnectionHandlers;
 	initializeTimeoutMs?: number;
 	operationTimeoutMs?: number;
@@ -80,7 +82,10 @@ export class AntigravityAcpConnection {
 		this.promptWorkIdleTimeoutMs = options.promptWorkIdleTimeoutMs ?? 60 * 60_000;
 		// Validate before spawning a process, including programmatic timeout overrides.
 		new PromptWatchdog(this.promptIdleTimeoutMs, this.promptWorkIdleTimeoutMs, () => undefined).dispose();
-		this.process = new AntigravityProcess(options);
+		this.process = new AntigravityProcess({
+			...options,
+			mcpServer: options.mcpServer && { server: options.mcpServer, callTimeoutMs: this.promptWorkIdleTimeoutMs },
+		});
 		this.process.onStderrLine((line) => {
 			for (const tracker of this.exhaustion.values()) tracker.noteStderrLine(line);
 		});

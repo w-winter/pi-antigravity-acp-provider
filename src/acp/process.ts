@@ -4,6 +4,8 @@ import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
+import type { McpServer } from "@agentclientprotocol/sdk/unstable";
+
 import { resolveAntigravityAcpLaunch } from "./antigravity.js";
 import type { NativeToolsMode, PermissionMode } from "../config.js";
 import { redact } from "./errors.js";
@@ -14,11 +16,23 @@ const STDERR_LINE_LIMIT = 4 * 1024;
 const KILL_GRACE_MS = 1_500;
 let nextGeneration = 1;
 
+export type HttpMcpServer = Extract<McpServer, { type: "http" }>;
+
+/**
+ * Pi's tool server, listed in the agent's private `mcp_config.json`. agy cuts a call to a server sent with the
+ * session after three minutes; a server from that file waits `callTimeoutMs`, rounded up to whole seconds.
+ */
+export interface PrivateMcpServer {
+	server: HttpMcpServer;
+	callTimeoutMs: number;
+}
+
 export interface AntigravityProcessOptions {
 	cwd: string;
 	/** The requested policy is fixed for this process lifetime. */
 	permissionMode?: PermissionMode;
 	nativeTools?: NativeToolsMode;
+	mcpServer?: PrivateMcpServer | undefined;
 	entryPath?: string;
 	command?: string;
 	args?: string[];
@@ -29,6 +43,11 @@ export interface ProcessExit {
 	code: number | null;
 	signal: NodeJS.Signals | null;
 	stderrTail: string;
+}
+
+function mcpConfig({ server, callTimeoutMs }: PrivateMcpServer): string {
+	const headers = Object.fromEntries(server.headers.map((header) => [header.name, header.value]));
+	return JSON.stringify({ mcpServers: { [server.name]: { serverUrl: server.url, headers, timeoutSeconds: Math.ceil(callTimeoutMs / 1_000) } } });
 }
 
 export function resolveSupervisorEntry(): string {
@@ -155,6 +174,9 @@ export class AntigravityProcess {
 		env.PI_ANTIGRAVITY_NATIVE_TOOLS = options.nativeTools ?? "none";
 		env.PI_ANTIGRAVITY_PERMISSION_MODE = options.permissionMode ?? "default";
 		env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
+		// The supervisor writes this to the private configuration and removes it from the agent's environment.
+		if (options.mcpServer) env.PI_ANTIGRAVITY_MCP_CONFIG = mcpConfig(options.mcpServer);
+		else delete env.PI_ANTIGRAVITY_MCP_CONFIG;
 		const child = spawn(command, args, {
 			cwd: path.resolve(options.cwd),
 			env,

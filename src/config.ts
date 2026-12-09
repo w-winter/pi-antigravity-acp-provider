@@ -1,12 +1,22 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { z } from "zod";
+
+import { AntigravityAcpError } from "./acp/errors.js";
 
 export type PermissionMode = "default" | "auto_edit" | "yolo";
 export type RuntimeUpdateMode = "automatic" | "notify" | "manual";
 export type ToolActivityMode = "off" | "compact" | "full";
-/** Antigravity's built-in tools: every one, or none. */
-export type NativeToolsMode = "all" | "none";
+/**
+ * Antigravity's built-in tools. `all` and `blocked` run Antigravity's default agent; `blocked` denies every call
+ * to a built-in tool. `none` runs the provider's own agent, which declares no built-in tools and leaves out
+ * Antigravity's default prompt.
+ */
+const NATIVE_TOOLS_MODE = z.enum(["all", "blocked", "none"]);
+export type NativeToolsMode = z.infer<typeof NATIVE_TOOLS_MODE>;
+/** The settings object in `config.json`; each field is validated where it is read. */
+const CONFIG_FILE = z.object({ permissions: z.unknown(), runtimeUpdates: z.unknown(), toolActivity: z.unknown(), nativeTools: z.unknown() }).partial();
 
 export interface AntigravityAcpConfig {
 	permissions: PermissionMode;
@@ -48,23 +58,24 @@ export const CONFIG_PATH = resolveConfigPath();
 
 export function loadConfig(file = resolveConfigPath()): AntigravityAcpConfig {
 	if (file === resolveConfigPath()) migrateConfig(file);
+	let parsed: z.infer<typeof CONFIG_FILE>;
 	try {
-		const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as {
-			permissions?: unknown;
-			runtimeUpdates?: unknown;
-			toolActivity?: unknown;
-			nativeTools?: unknown;
-		};
-		return {
-			permissions: isPermissionMode(parsed.permissions) ? parsed.permissions : "yolo",
-			runtimeUpdates: isRuntimeUpdateMode(parsed.runtimeUpdates) ? parsed.runtimeUpdates : "automatic",
-			toolActivity: isToolActivityMode(parsed.toolActivity) ? parsed.toolActivity : "compact",
-			nativeTools: parsed.nativeTools === "none" ? "none" : "all",
-		};
+		parsed = CONFIG_FILE.parse(JSON.parse(fs.readFileSync(file, "utf8")));
 	} catch {
 		// Missing or malformed configuration uses the documented defaults.
+		return { permissions: "yolo", runtimeUpdates: "automatic", toolActivity: "compact", nativeTools: "all" };
 	}
-	return { permissions: "yolo", runtimeUpdates: "automatic", toolActivity: "compact", nativeTools: "all" };
+	// nativeTools decides whether Antigravity runs a custom agent, so an unknown value fails instead of picking one.
+	const nativeTools = NATIVE_TOOLS_MODE.default("all").safeParse(parsed.nativeTools);
+	if (!nativeTools.success) {
+		throw new AntigravityAcpError("invalid_input", `${file}: nativeTools must be "all", "blocked" or "none"`);
+	}
+	return {
+		permissions: isPermissionMode(parsed.permissions) ? parsed.permissions : "yolo",
+		runtimeUpdates: isRuntimeUpdateMode(parsed.runtimeUpdates) ? parsed.runtimeUpdates : "automatic",
+		toolActivity: isToolActivityMode(parsed.toolActivity) ? parsed.toolActivity : "compact",
+		nativeTools: nativeTools.data,
+	};
 }
 
 export function savePermissionMode(mode: PermissionMode, file = resolveConfigPath()): void {

@@ -8,6 +8,7 @@ import { inspectAntigravityAuth } from "../src/acp/antigravity.js";
 import { describeCredentialStorage } from "../src/acp/credential-storage.js";
 import type { HistoryEventStatus } from "../src/acp/history-events.js";
 import { errorMessage } from "../src/acp/errors.js";
+import { nativeToolsAgent } from "../src/acp/native-tools.js";
 import { resolveAntigravityAcpEntry } from "../src/acp/process.js";
 import {
 	activeNativeContract,
@@ -244,6 +245,7 @@ export function registerAntigravityAcp(
 				entry = error instanceof Error ? error.message : String(error);
 			}
 			const snapshot = await runtime.snapshot(verbose);
+			const { nativeTools } = loadConfig();
 			const auth = inspectAntigravityAuth();
 			const setup = inspectRuntimeSetup();
 			const nativeContract = activeNativeContract();
@@ -259,7 +261,7 @@ export function registerAntigravityAcp(
 					`Credential storage (preflight): ${describeCredentialStorage()}`,
 					`Requested permission mode: ${permissionModeLabel(snapshot.permissionMode)}`,
 					`Tool activity mode: ${snapshot.toolActivityMode}`,
-					`Antigravity built-in tools: ${loadConfig().nativeTools}`,
+					`Antigravity built-in tools: ${nativeTools} (${nativeToolsAgent(nativeTools)})`,
 					`Active bindings: ${snapshot.bindings}`,
 					formatMetrics(snapshot.metrics),
 					...snapshot.processes.flatMap((item) => [

@@ -144,17 +144,29 @@ describe("continuation admission", () => {
 
 	it("delivers results only for the exact history and slice the prompt received", () => {
 		const verdict = validateContinuation(ledger, [...prompt, slice, result("c1", "r")], pending);
-		expect(verdict).toMatchObject({ kind: "deliver", count: 3 });
+		expect(verdict).toMatchObject({ kind: "deliver", count: 3, steering: [] });
+	});
+
+	it("delivers user messages Pi queued after the results as steering", () => {
+		const verdict = validateContinuation(ledger, [...prompt, slice, result("c1", "r"), user("steer"), user("more")], pending);
+		expect(verdict).toMatchObject({ kind: "deliver", count: 5, steering: [{ content: "steer" }, { content: "more" }] });
 	});
 
 	it.each([
 		["the prefix changed", [user("other"), slice, result("c1", "r")]],
 		["the slice changed", [...prompt, assistant([{ type: "text", text: "x" }, call("c1")]), result("c1", "r")]],
-		["a user message arrived with the results", [...prompt, slice, result("c1", "r"), user("steer")]],
+		["a user message arrived between the results", [...prompt, assistant([call("c1"), call("c2")]), result("c1", "r"), user("steer"), result("c2", "r")]],
 		["a result is missing", [...prompt, slice]],
 		["the result names another tool", [...prompt, slice, result("c1", "r", "write")]],
 		["an extra result arrived", [...prompt, slice, result("c1", "r"), result("c9", "r")]],
 	] as const)("rejects the callback when %s", (_label, messages) => {
 		expect(validateContinuation(ledger, messages, pending).kind).toBe("reject");
+	});
+
+	it("rejects steering when only a permission decision could carry it", () => {
+		const permissionSlice = assistant([call("p1", PERMISSION_TOOL_NAME)]);
+		const permissionLedger: TurnLedger = { ...ledger, slice: permissionSlice };
+		const messages = [...prompt, permissionSlice, result("p1", "Allowed.", PERMISSION_TOOL_NAME), user("steer")];
+		expect(validateContinuation(permissionLedger, messages, new Map([["p1", PERMISSION_TOOL_NAME]])).kind).toBe("reject");
 	});
 });

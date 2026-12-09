@@ -1,4 +1,4 @@
-import type { InitializeResponse, McpServer, SessionNotification } from "@agentclientprotocol/sdk/unstable";
+import type { InitializeResponse, SessionNotification } from "@agentclientprotocol/sdk/unstable";
 import {
 	collapseSystemMessages,
 	getCurrentSystemPrompt,
@@ -564,10 +564,10 @@ export class AntigravityRuntime {
 			this.retireTurn(binding);
 			return false;
 		}
-		// agy reports an inference's usage before it calls the tools that inference requested.
+		// agy reports an inference's usage before it calls the tools that inference requested, so it covers the history through the parked slice.
 		const measured = binding.contextUsed === undefined
 			? binding.generation.tip.measured
-			: { tokens: binding.contextUsed, count: verdict.count - verdict.results.length };
+			: { tokens: binding.contextUsed, count: binding.turn!.count + 1 };
 		try {
 			assertContextFits(contextWindow, measured, conversation, undefined);
 		} catch (error) {
@@ -687,9 +687,12 @@ export class AntigravityRuntime {
 			assertCurrent();
 			if (plan.kind === "materialize") await this.sync.history.native.materialize(plan.request, { nativeTools: request.nativeTools, permissionMode: this.permissionMode, apiKey: request.apiKey }, signal);
 			assertCurrent();
+			const projection = await projectTools(request.tools, (invocation) => requestPiTool(binding, invocation));
+			bridge = projection.bridge;
 			connection = this.createConnection({
 				cwd: owner.cwd,
 				nativeTools: request.nativeTools,
+				mcpServer: projection.server,
 				handlers: {
 					onUpdate: (notification) => this.consumeUpdate(binding, notification),
 					onPermission: (permission) => requestPermission(binding, permission),
@@ -699,9 +702,7 @@ export class AntigravityRuntime {
 			assertCurrent();
 			await authenticateForCredential(connection, initialize, request.apiKey, signal);
 			assertCurrent();
-			const projection = await projectTools(request.tools, initialize, (invocation) => requestPiTool(binding, invocation));
-			bridge = projection.bridge;
-			opened = await this.openGeneration(request, connection, initialize, projection.mcpServers);
+			opened = await this.openGeneration(request, connection, initialize);
 			assertCurrent();
 			const mode = await this.confirmSessionPolicy(connection, opened.session, request.acpModelId, plan.kind !== "new", signal);
 			assertCurrent();
@@ -720,19 +721,18 @@ export class AntigravityRuntime {
 		request: BindingRequest,
 		connection: AntigravityAcpConnection,
 		initialize: InitializeResponse,
-		mcpServers: McpServer[],
 	): Promise<OpenedGeneration> {
 		const { plan, owner, persistent, signal } = request;
 		const options = antigravitySessionOptions(request.nativeTools);
 		if (plan.kind !== "new") {
-			const restored = await restoreSession(connection, initialize, plan.record.nativeSessionId, owner.cwd, mcpServers, options, signal);
+			const restored = await restoreSession(connection, initialize, plan.record.nativeSessionId, owner.cwd, options, signal);
 			return {
 				session: { sessionId: plan.record.nativeSessionId, ...restored },
 				generation: { record: plan.record, claim: plan.claim, tip: plan.tip, dirty: false, persistent },
 			};
 		}
 		const native = this.sync.history.native;
-		const session = await connection.newSession(owner.cwd, signal, mcpServers, options);
+		const session = await connection.newSession(owner.cwd, signal, [], options);
 		const claim = native.acquire(session.sessionId);
 		if (!claim) throw new AntigravityAcpError("history_conflict", "Antigravity returned a conversation another writer has claimed");
 		const record = {

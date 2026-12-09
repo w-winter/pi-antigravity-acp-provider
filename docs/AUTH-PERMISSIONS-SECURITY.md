@@ -25,7 +25,7 @@ Default posture:
 | Gemini API key | Pi auth credential where practical | collect with secret prompt; pass only in ACP authenticate `_meta`; never CLI args/logs |
 | Provider marker | Pi auth store | non-secret marker that standard login completed/ambient CLI auth is intended |
 | ACP session ids | provider metadata cache (optional) | mode 0600, atomic; treat as sensitive metadata, not auth |
-| MCP bridge token | memory only | random per process/session; loopback header; never log |
+| MCP bridge token | memory, and the process's private `mcp_config.json` | random per process; mode 0600 file in a 0700 temporary directory removed at exit; passed to the supervisor in an environment variable the agent does not inherit; loopback header; never log |
 | Gateway/Vertex fields | deferred | unsupported until storage/refresh/threat model is explicit |
 
 ### Why a Pi auth adapter is still needed

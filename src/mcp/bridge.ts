@@ -1,4 +1,3 @@
-import type { McpServer as AcpMcpServer } from "@agentclientprotocol/sdk/unstable";
 import type { Tool } from "@earendil-works/pi-ai";
 import {
 	CallToolRequestSchema,
@@ -12,6 +11,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { Value } from "typebox/value";
 
 import { AntigravityAcpError } from "../acp/errors.js";
+import type { HttpMcpServer } from "../acp/process.js";
 import { PACKAGE_VERSION, PERMISSION_TOOL_NAME } from "../constants.js";
 import { projectToolSchema } from "./schema.js";
 
@@ -78,7 +78,7 @@ export class PiMcpBridge {
 		return this.tools.length === 0;
 	}
 
-	async start(): Promise<AcpMcpServer | undefined> {
+	async start(): Promise<HttpMcpServer | undefined> {
 		if (this.empty) return undefined;
 		if (this.server && this.url) return this.descriptor();
 		this.server = createServer((request, response) => {
@@ -109,7 +109,7 @@ export class PiMcpBridge {
 		});
 	}
 
-	private descriptor(): AcpMcpServer {
+	private descriptor(): HttpMcpServer {
 		if (!this.url) throw new AntigravityAcpError("spawn", "MCP bridge is not listening");
 		return {
 			type: "http",
@@ -138,6 +138,8 @@ export class PiMcpBridge {
 				name: tool.mcpName,
 				description: tool.description,
 				inputSchema: tool.inputSchema as { type: "object"; properties?: Record<string, object> },
+				// agy otherwise loads a configured server's tools lazily, through a generic call tool.
+				_meta: { "antigravity/alwaysLoad": true },
 			})),
 		}));
 		protocol.setRequestHandler(CallToolRequestSchema, async (call, extra) => {

@@ -44,6 +44,19 @@ describe("permission configuration", () => {
 		expect(loadConfig(file)).toEqual({ permissions: "auto_edit", runtimeUpdates: "notify", toolActivity: "off", nativeTools: "none" });
 	});
 
+	it("accepts each nativeTools mode and rejects any other value", () => {
+		const directory = fs.mkdtempSync(path.join(os.tmpdir(), "antigravity-acp-native-tools-"));
+		directories.push(directory);
+		const file = path.join(directory, "config.json");
+		for (const nativeTools of ["all", "blocked", "none"] as const) {
+			fs.writeFileSync(file, JSON.stringify({ nativeTools }));
+			expect(loadConfig(file).nativeTools).toBe(nativeTools);
+		}
+		// A typo must not silently choose between the default and the custom agent.
+		fs.writeFileSync(file, JSON.stringify({ nativeTools: "nnone" }));
+		expect(() => loadConfig(file)).toThrow(/nativeTools/u);
+	});
+
 	it("validates and persists toolActivity modes while defaulting invalid values to compact", () => {
 		const directory = fs.mkdtempSync(path.join(os.tmpdir(), "antigravity-acp-tool-activity-"));
 		directories.push(directory);

@@ -2,6 +2,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+/** Environment variable carrying the private `mcp_config.json` contents, including the bridge's bearer token. */
+const MCP_CONFIG_VARIABLE = "PI_ANTIGRAVITY_MCP_CONFIG";
+/**
+ * Matches every tool name that does not start with `mcp_`, the prefix of MCP tools such as Pi's
+ * `mcp_pi-bridge_pi_read`. Hook matchers are RE2 expressions, which have no negative lookahead.
+ */
+const BUILT_IN_TOOL_MATCHER = "^(?:[^m]|m[^c]|mc[^p]|mcp[^_]).*$";
+/** The denial reason the model reads. It is printed inside single quotes, so it must not contain one. */
+const BUILT_IN_TOOL_DENIAL = "Built-in Antigravity tools are disabled in this session. Use the MCP tools instead.";
+
 // The supervisor owns this temporary view and removes it on exit, including parent death.
 export function isolatedGeminiEnvironment(env) {
 	const userHome = env.HOME?.trim() || os.homedir();
@@ -17,26 +27,39 @@ export function isolatedGeminiEnvironment(env) {
 	fs.mkdirSync(config, { mode: 0o700 });
 	const sourceConfig = path.join(source, "config");
 	if (fs.existsSync(sourceConfig)) linkEntries(sourceConfig, config, new Set(["mcp_config.json", "hooks.json", "agents"]));
-	if (nativeToolsPolicy(env) === "none") writeClientAgent(config);
-	return { ...env, GEMINI_HOME: home };
+	const { [MCP_CONFIG_VARIABLE]: mcpConfig, ...agentEnv } = env;
+	// agy holds a server from this file to its configured call timeout, unlike one sent with the session.
+	if (mcpConfig) fs.writeFileSync(path.join(config, "mcp_config.json"), mcpConfig, { flag: "wx", mode: 0o600 });
+	const policy = nativeToolsPolicy(env);
+	if (policy === "none") writeClientAgent(config);
+	if (policy !== "all") writeBuiltInToolDenial(config);
+	return { ...agentEnv, GEMINI_HOME: home };
 }
 
-/** "none" runs the private `pi-client` agent; "all" runs agy's standard agent with its full toolset. */
+/** "none" runs the private `pi-client` agent; "all" and "blocked" run agy's standard agent. */
 export function nativeToolsPolicy(env) {
 	const policy = env.PI_ANTIGRAVITY_NATIVE_TOOLS ?? "none";
-	if (policy !== "all" && policy !== "none") throw new Error("Invalid provider native-tools policy");
+	if (policy !== "all" && policy !== "blocked" && policy !== "none") throw new Error("Invalid provider native-tools policy");
 	return policy;
 }
 
+/**
+ * Any `tools` key restores Antigravity's default components, so the agent omits it. Without them the agent
+ * declares MCP tools and the MCP resource and task helpers that agy adds to every agent.
+ */
 function writeClientAgent(config) {
 	const agents = path.join(config, "agents");
 	fs.mkdirSync(agents, { mode: 0o700 });
 	fs.writeFileSync(path.join(agents, "pi-client.md"),
-		`---\nname: pi-client\ndescription: Coding agent using client-provided tools.\ntools: []\nmainAgent: true\nsubagent: false\n---\nYou are a coding assistant. Follow the session instructions and use the available tools.\n`,
+		`---\nname: pi-client\ndescription: Coding agent using client-provided tools.\nmainAgent: true\nsubagent: false\nagents: []\nexcludeDefaultComponents: true\n---\nYou are a coding assistant. Follow the session instructions and use the available tools.\n`,
 		{ flag: "wx", mode: 0o600 });
-	// tools:[] cannot hide this fundamental helper; the supported hook disables its execution.
-	const hooks = { "pi-native-task-control": { PreToolUse: [{ matcher: "manage_task", hooks: [{
-		command: `printf '%s\\n' '{"decision":"deny"}'`,
+}
+
+/** A hook that prints no decision fails open, so the command prints the denial itself. */
+function writeBuiltInToolDenial(config) {
+	const decision = JSON.stringify({ decision: "deny", reason: BUILT_IN_TOOL_DENIAL });
+	const hooks = { "pi-built-in-tools": { PreToolUse: [{ matcher: BUILT_IN_TOOL_MATCHER, hooks: [{
+		command: `printf '%s\\n' '${decision}'`,
 	}] }] } };
 	fs.writeFileSync(path.join(config, "hooks.json"), JSON.stringify(hooks), { flag: "wx", mode: 0o600 });
 }

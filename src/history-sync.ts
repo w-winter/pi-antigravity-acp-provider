@@ -1,4 +1,4 @@
-import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -36,6 +36,7 @@ import {
 	type ConversationMessage,
 } from "./history.js";
 import { PROVIDER_ID } from "./models.js";
+import { PERMISSION_TOOL_NAME } from "./constants.js";
 
 /** Native storage operations the runtime needs; tests substitute a double that writes no databases. */
 /** Storage contract of the active runtime. Generations record it; only a qualified contract may copy or import history. */
@@ -75,7 +76,7 @@ export function createNativeHistoryBackend(
 		inspectSource: (id) => store.inspectSource(id),
 		async materialize(request, policy, signal) {
 			// agy persists an agent configuration only for the private agent; its standard agent needs none.
-			if (policy.nativeTools === "all") return store.materialize(request);
+			if (policy.nativeTools !== "none") return store.materialize(request);
 			const connection = connectionFactory({ cwd: request.cwd, nativeTools: policy.nativeTools, permissionMode: policy.permissionMode });
 			let bootstrapId: string | undefined;
 			let claim: WriterClaim | undefined;
@@ -158,7 +159,8 @@ export interface PlanInput {
 }
 
 export type ContinuationVerdict =
-	| { kind: "deliver"; results: ToolResultMessage[]; count: number; digest: string }
+	/** `steering` holds the user messages Pi queued after the results, in order. */
+	| { kind: "deliver"; results: ToolResultMessage[]; steering: UserMessage[]; count: number; digest: string }
 	| { kind: "reject"; reason: string };
 
 interface Candidate {
@@ -381,8 +383,9 @@ export class HistorySync {
 
 /**
  * Admits a tool or permission callback only for the exact history the parked
- * prompt received: the same prefix, the assistant slice it delivered, and then
- * nothing but the pending results.
+ * prompt received: the same prefix, the assistant slice it delivered, the pending
+ * results, and then only the user messages Pi queued while the tools ran. Those
+ * steering messages need a Pi tool result to carry them; a permission decision cannot.
  */
 export function validateContinuation(
 	ledger: TurnLedger | undefined,
@@ -399,8 +402,13 @@ export function validateContinuation(
 		return { kind: "reject", reason: "the assistant slice that issued the call changed" };
 	}
 	const following = messages.slice(ledger.count + 1);
-	const results = following.filter((message): message is ToolResultMessage => message.role === "toolResult");
-	if (results.length !== following.length) return { kind: "reject", reason: "new input arrived with the tool results" };
+	const firstSteering = following.findIndex((message) => message.role !== "toolResult");
+	const results = following.slice(0, firstSteering === -1 ? following.length : firstSteering)
+		.filter((message): message is ToolResultMessage => message.role === "toolResult");
+	const steering = following.slice(results.length);
+	if (!steering.every((message): message is UserMessage => message.role === "user")) {
+		return { kind: "reject", reason: "new input arrived between the tool results" };
+	}
 	const ids = results.map((result) => result.toolCallId);
 	if (
 		new Set(ids).size !== ids.length || ids.length !== pending.size ||
@@ -408,12 +416,16 @@ export function validateContinuation(
 	) {
 		return { kind: "reject", reason: "the tool results do not match the pending calls" };
 	}
-	return { kind: "deliver", results, count: messages.length, digest: claims.digest(messages.length) };
+	if (steering.length > 0 && results.every((result) => result.toolName === PERMISSION_TOOL_NAME)) {
+		return { kind: "reject", reason: "steering arrived with only a permission decision to carry it" };
+	}
+	return { kind: "deliver", results, steering, count: messages.length, digest: claims.digest(messages.length) };
 }
 
-/** Whether `messages` ends with tool results the running prompt has already received for exactly this history. */
+/** Whether `messages` ends with tool results, and any steering after them, that the running prompt already received for exactly this history. */
 export function alreadyDelivered(ledger: TurnLedger | undefined, messages: readonly ConversationMessage[]): boolean {
-	return ledger !== undefined && messages.length === ledger.count && messages.at(-1)?.role === "toolResult" &&
+	const lastInput = messages.filter((message) => message.role !== "user").at(-1);
+	return ledger !== undefined && messages.length === ledger.count && lastInput?.role === "toolResult" &&
 		new HistoryClaims(messages).digest(ledger.count) === ledger.digest;
 }
 

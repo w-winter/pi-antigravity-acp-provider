@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
 // An agy agent without a tools list gets a reduced built-in toolset, so only "none" may select the private agent.
-it.each([["none", true], ["all", false]] as const)("selects the private agent for agy only when nativeTools is %s", async (nativeTools, selected) => {
+it.each([["none", true], ["blocked", false], ["all", false]] as const)("selects the private agent for agy only when nativeTools is %s", async (nativeTools, selected) => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "cli-agent-args-"));
 	const supervisor = fileURLToPath(new URL("../src/acp/supervisor.mjs", import.meta.url));
 	const agent = fileURLToPath(new URL("./fixtures/argv-agent.mjs", import.meta.url));
@@ -29,10 +29,18 @@ it.each([["none", true], ["all", false]] as const)("selects the private agent fo
 	}
 });
 
-it("creates the tools-only agent and deny hook privately, keeping the user's native configuration untouched", () => {
+interface PrivateHome {
+	agent: string | null;
+	hooks: { [group: string]: { PreToolUse: Array<{ matcher: string; hooks: Array<{ command: string }> }> } } | null;
+	mcp: string | null;
+	mcpMode: number | null;
+	leakedMcpVariable: boolean;
+}
+
+/** Builds the private Gemini home for `nativeTools` over a user configuration that holds its own agent, hooks and MCP servers. */
+function privateHome(nativeTools: string, mcpConfig?: string) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "cli-environment-"));
-	const source = path.join(root, "gemini");
-	const config = path.join(source, "config");
+	const config = path.join(root, "gemini", "config");
 	fs.mkdirSync(path.join(config, "agents"), { recursive: true });
 	fs.writeFileSync(path.join(config, "hooks.json"), "USER_HOOKS");
 	fs.writeFileSync(path.join(config, "mcp_config.json"), "USER_MCP");
@@ -41,20 +49,68 @@ it("creates the tools-only agent and deny hook privately, keeping the user's nat
 	const script = `
 		import fs from 'node:fs'; import path from 'node:path';
 		import { isolatedGeminiEnvironment } from ${JSON.stringify(new URL(`file://${entry}`).href)};
-		const env = isolatedGeminiEnvironment({...process.env, GEMINI_HOME:${JSON.stringify(source)}, PI_ANTIGRAVITY_NATIVE_TOOLS:'none'});
+		const env = isolatedGeminiEnvironment({...process.env, GEMINI_HOME:${JSON.stringify(path.join(root, "gemini"))}, PI_ANTIGRAVITY_NATIVE_TOOLS:${JSON.stringify(nativeTools)}${mcpConfig ? `, PI_ANTIGRAVITY_MCP_CONFIG:${JSON.stringify(mcpConfig)}` : ""}});
 		const config = path.join(env.GEMINI_HOME, 'config');
-		const agent = fs.readFileSync(path.join(config, 'agents', 'pi-client.md'),'utf8');
-		const hooks = JSON.parse(fs.readFileSync(path.join(config,'hooks.json'),'utf8'));
-		console.log(JSON.stringify({agent, hooks, mcpExists:fs.existsSync(path.join(config,'mcp_config.json'))}));
+		const read = (name) => fs.existsSync(path.join(config, name)) ? fs.readFileSync(path.join(config, name), 'utf8') : null;
+		const hooks = read('hooks.json');
+		console.log(JSON.stringify({ agent: read('agents/pi-client.md'), hooks: hooks && JSON.parse(hooks), mcp: read('mcp_config.json'),
+			mcpMode: fs.existsSync(path.join(config, 'mcp_config.json')) ? fs.statSync(path.join(config, 'mcp_config.json')).mode & 0o777 : null,
+			leakedMcpVariable: 'PI_ANTIGRAVITY_MCP_CONFIG' in env }));
 	`;
+	// SAFETY: the script prints one PrivateHome object as JSON.
+	const home = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" })) as PrivateHome;
+	return { home, config, root };
+}
+
+it.each([["none", true, true], ["blocked", false, true], ["all", false, false]] as const)(
+	"gives nativeTools %s its agent and deny hook privately, keeping the user's configuration untouched",
+	(nativeTools, lean, denied) => {
+		const { home, config, root } = privateHome(nativeTools);
+		try {
+			if (lean) {
+				expect(home.agent).toContain("excludeDefaultComponents: true");
+				// Any tools list restores Antigravity's default components.
+				expect(home.agent).not.toMatch(/^tools:/mu);
+			} else {
+				expect(home.agent).toBeNull();
+			}
+			expect(home.hooks === null).toBe(!denied);
+			expect(home.mcp).toBeNull();
+			expect(fs.readFileSync(path.join(config, "hooks.json"), "utf8")).toBe("USER_HOOKS");
+			expect(fs.readFileSync(path.join(config, "mcp_config.json"), "utf8")).toBe("USER_MCP");
+			expect(fs.readFileSync(path.join(config, "agents", "own.md"), "utf8")).toBe("USER_AGENT");
+			expect(fs.existsSync(path.join(config, "agents", "pi-client.md"))).toBe(false);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	},
+);
+
+it("denies every built-in tool Antigravity 1.5.27 declares and lets MCP tools through", () => {
+	const { home, root } = privateHome("blocked");
 	try {
-		const output = execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" });
-		expect(output).toContain("tools: []");
-		expect(output).toContain("manage_task");
-		expect(output).toContain('"mcpExists":false');
-		expect(fs.readFileSync(path.join(config, "hooks.json"), "utf8")).toBe("USER_HOOKS");
-		expect(fs.readFileSync(path.join(config, "agents", "own.md"), "utf8")).toBe("USER_AGENT");
-		expect(fs.existsSync(path.join(config, "agents", "pi-client.md"))).toBe(false);
+		const [group] = Object.values(home.hooks!);
+		const entry = group!.PreToolUse[0]!;
+		const hook = entry.hooks[0]!;
+		const deny = new RegExp(entry.matcher, "u");
+		const builtIn = ["read_file", "run_command", "manage_task", "update_steps", "send_message", "schedule", "invoke_subagent", "define_subagent",
+			"manage_subagents", "write_file", "edit_file", "search_web", "run_workflow", "swarm", "ask_question", "call_mcp_tool", "list_resources", "read_resource"];
+		for (const name of builtIn) expect(deny.test(name), name).toBe(true);
+		expect(deny.test("mcp_pi-bridge_pi_read")).toBe(false);
+		// A hook that does not print a decision fails open, so the command must print the denial itself.
+		expect(JSON.parse(execFileSync("/bin/sh", ["-c", hook.command], { encoding: "utf8" }))).toMatchObject({ decision: "deny" });
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+it("writes Pi's tool server to a private MCP configuration and keeps its token out of the agent's environment", () => {
+	const mcpConfig = JSON.stringify({ mcpServers: { "pi-bridge": { serverUrl: "http://127.0.0.1:1/mcp", headers: { Authorization: "Bearer secret" }, timeoutSeconds: 3600 } } });
+	const { home, root } = privateHome("all", mcpConfig);
+	try {
+		expect(home.mcp).toBe(mcpConfig);
+		expect(home.mcpMode).toBe(0o600);
+		expect(home.leakedMcpVariable).toBe(false);
 	} finally {
 		fs.rmSync(root, { recursive: true, force: true });
 	}

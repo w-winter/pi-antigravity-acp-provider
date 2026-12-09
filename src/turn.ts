@@ -1,10 +1,9 @@
 import type {
 	InitializeResponse,
-	McpServer,
 	RequestPermissionRequest,
 	RequestPermissionResponse,
 } from "@agentclientprotocol/sdk/unstable";
-import type { Context, ToolResultMessage } from "@earendil-works/pi-ai";
+import type { Context, ImageContent, TextContent, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
@@ -12,6 +11,7 @@ import { Value } from "typebox/value";
 import type { AntigravityAcpConnection } from "./acp/connection.js";
 import { AntigravityAcpError } from "./acp/errors.js";
 import type { AntigravitySessionOptions } from "./acp/native-tools.js";
+import type { HttpMcpServer } from "./acp/process.js";
 import type { AcpNewSessionResponse, SessionState } from "./acp/session-state.js";
 import type { NativeToolsMode, PermissionMode } from "./config.js";
 import { PERMISSION_RESULT_KIND, PERMISSION_TOOL_NAME } from "./constants.js";
@@ -28,6 +28,8 @@ const PERMISSION_RESULT = Type.Object({
 	cancelled: Type.Boolean(),
 });
 const TOOL_BATCH_MS = 100;
+/** Precedes steering carried on a tool result, so the agent reads it as the user's words rather than tool output. */
+const STEERING_HEADER = "[The user sent this message while the tool was running. It is not part of the tool output.]";
 
 export interface PendingPermission {
 	id: string;
@@ -191,13 +193,19 @@ export function pendingCalls(binding: Binding): Map<string, string> {
 	return pending;
 }
 
-/** Resolves the parked MCP calls and permission request with the results Pi returned. */
+/**
+ * Resolves the parked MCP calls and permission request with the results Pi returned. Steering rides on the
+ * last bridged result; admission guarantees one exists when Pi queued steering.
+ */
 export function deliverContinuation(binding: Binding, verdict: Extract<ContinuationVerdict, { kind: "deliver" }>, context: Context): void {
+	const carrier = verdict.results.filter((result) => binding.pendingTools.has(result.toolCallId)).at(-1);
 	for (const result of verdict.results) {
 		const tool = binding.pendingTools.get(result.toolCallId);
 		if (!tool) continue;
 		binding.pendingTools.delete(result.toolCallId);
-		tool.resolve(toMcpToolResult(result));
+		const delivered = toMcpToolResult(result);
+		if (result === carrier) delivered.content.push(...steeringContent(verdict.steering));
+		tool.resolve(delivered);
 	}
 	const permission = binding.permission;
 	if (!permission) return;
@@ -258,14 +266,20 @@ export function findPermissionResult(context: Context, requestId: string): Permi
 }
 
 export function toMcpToolResult(message: ToolResultMessage): CallToolResult {
-	return {
-		content: message.content.map((block) =>
-			block.type === "text"
-				? { type: "text" as const, text: block.text }
-				: { type: "image" as const, data: block.data, mimeType: block.mimeType },
-		),
-		isError: message.isError,
-	};
+	return { content: message.content.map(toMcpContent), isError: message.isError };
+}
+
+function steeringContent(messages: readonly UserMessage[]): CallToolResult["content"] {
+	return messages.flatMap((message) => [
+		{ type: "text" as const, text: STEERING_HEADER },
+		...(Array.isArray(message.content) ? message.content.map(toMcpContent) : [{ type: "text" as const, text: message.content }]),
+	]);
+}
+
+function toMcpContent(block: TextContent | ImageContent): CallToolResult["content"][number] {
+	return block.type === "text"
+		? { type: "text", text: block.text }
+		: { type: "image", data: block.data, mimeType: block.mimeType };
 }
 
 export function cancelPermission(binding: Binding): void {
@@ -299,20 +313,19 @@ export async function restoreSession(
 	initialize: InitializeResponse,
 	sessionId: string,
 	cwd: string,
-	mcpServers: McpServer[],
 	options: AntigravitySessionOptions,
 	signal: AbortSignal | undefined,
 ): Promise<SessionState> {
 	const capabilities = initialize.agentCapabilities;
 	if (capabilities?.sessionCapabilities?.resume) {
 		try {
-			return await connection.resumeSession(sessionId, cwd, mcpServers, options, signal);
+			return await connection.resumeSession(sessionId, cwd, [], options, signal);
 		} catch (error) {
 			// Some Antigravity builds advertise the draft resume method before implementing it.
 			if (capabilities.loadSession !== true) throw error;
 		}
 	}
-	if (capabilities?.loadSession === true) return connection.loadSession(sessionId, cwd, mcpServers, options, signal);
+	if (capabilities?.loadSession === true) return connection.loadSession(sessionId, cwd, [], options, signal);
 	throw new AntigravityAcpError("history_unsupported", "This Antigravity ACP runtime advertises no way to restore a conversation");
 }
 
@@ -324,24 +337,21 @@ export function identityRejected(binding: Binding | undefined): boolean {
 /** Pi tools the agent can call over the loopback MCP bridge, and the ones it cannot. */
 export interface ToolProjection {
 	bridge: PiMcpBridge | undefined;
-	mcpServers: McpServer[];
+	/** The listening bridge, which the agent process lists in its private MCP configuration. */
+	server: HttpMcpServer | undefined;
 	omittedTools: ToolOmission[];
 }
 
+/** Starts the bridge before the agent process, which reads its MCP configuration at launch. */
 export async function projectTools(
 	tools: NonNullable<Context["tools"]>,
-	initialize: InitializeResponse,
 	onCall: (invocation: PiToolInvocation) => Promise<CallToolResult>,
 ): Promise<ToolProjection> {
-	const http = initialize.agentCapabilities?.mcpCapabilities?.http === true;
-	const omittedTools = http
-		? planToolProjection(tools)
-		: tools.filter((tool) => tool.name !== PERMISSION_TOOL_NAME).map((tool) => ({ name: tool.name, reason: "Agent did not advertise MCP over HTTP" }));
-	if (tools.length === 0 || !http) return { bridge: undefined, mcpServers: [], omittedTools };
+	const omittedTools = planToolProjection(tools);
+	if (tools.length === 0) return { bridge: undefined, server: undefined, omittedTools };
 	const bridge = new PiMcpBridge({ tools, onCall });
 	try {
-		const server = await bridge.start();
-		return { bridge, mcpServers: server ? [server] : [], omittedTools };
+		return { bridge, server: await bridge.start(), omittedTools };
 	} catch (error) {
 		await bridge.close().catch(() => undefined);
 		throw error;

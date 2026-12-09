@@ -175,7 +175,8 @@ for await (const line of rl) {
 				fs.writeFileSync(skillFile, "# generated run-workflow\n");
 			}
 		}
-		mcpServer = params.mcpServers?.find((server) => server.type === "http");
+		// Like agy, read Pi's tool server from the private MCP configuration the process was given.
+		mcpServer = configuredMcpServer();
 		send({
 			jsonrpc: "2.0",
 			id,
@@ -580,6 +581,12 @@ function sessionConfigOptions() {
 		{ id: "permission-selector", name: "Permissions", category: "mode", type: "select", currentValue: mode,
 			options: ["default", "accept-edits", "auto"].map((value) => ({ value, name: value })) },
 	];
+}
+
+function configuredMcpServer() {
+	if (!process.env.PI_ANTIGRAVITY_MCP_CONFIG) return undefined;
+	const [[name, server]] = Object.entries(JSON.parse(process.env.PI_ANTIGRAVITY_MCP_CONFIG).mcpServers);
+	return { name, url: server.serverUrl, headers: Object.entries(server.headers).map(([header, value]) => ({ name: header, value })) };
 }
 
 async function invokeMcpTool(server, text, onConnected) {

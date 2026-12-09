@@ -17,8 +17,8 @@ import { AntigravityRuntime, PERMISSION_TOOL_NAME, PERMISSION_RESULT_KIND } from
 import type { PermissionMode } from "../src/config.js";
 import type { AntigravityQuotaSnapshot } from "../src/acp/usage-quota.js";
 import type { PiEventWriter } from "../src/stream/pi-events.js";
-import { piToolFingerprint, PI_MCP_SERVER_NAME, PiMcpBridge } from "../src/mcp/bridge.js";
-import { NATIVE_TOOLS_DISABLED_NOTE } from "../src/acp/native-tools.js";
+import { piToolFingerprint, PiMcpBridge } from "../src/mcp/bridge.js";
+import { NATIVE_TOOLS_BLOCKED_NOTE } from "../src/acp/native-tools.js";
 import { awaitContinuation, requestPermission, requestPiTool } from "../src/turn.js";
 
 const fakeAgent = fileURLToPath(new URL("./fixtures/fake-agent.mjs", import.meta.url));
@@ -187,7 +187,7 @@ describe("Antigravity built-in tools", () => {
 		for (const session of sessions) expect(session.meta).toEqual({ antigravity: {} });
 	});
 
-	it("applies config.json to the next session: none disables them with a prompt note, all clears the saved filter", async () => {
+	it("applies config.json to the next session: blocked appends the note, none and all send no options", async () => {
 		const { root, runtime, entries, connections } = setup();
 		const agentDir = path.join(root, "agent");
 		vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
@@ -197,16 +197,35 @@ describe("Antigravity built-in tools", () => {
 				fs.writeFileSync(path.join(agentDir, "antigravity-acp-provider", "config.json"), JSON.stringify({ nativeTools }));
 			};
 			const sessionRequests = () => entries().filter((entry) => ["session/new", "session/load", "session/resume"].includes(entry.method));
-			configure("none");
+			configure("blocked");
 			const first = await turn(runtime, [user("a")], "tools");
-			expect(sessionRequests().at(-1)).toMatchObject({ method: "session/new", meta: { antigravity: {
-				eagerMcpServers: [PI_MCP_SERVER_NAME], systemPrompt: { append: NATIVE_TOOLS_DISABLED_NOTE },
-			} } });
+			expect(sessionRequests().at(-1)).toMatchObject({ method: "session/new", meta: { antigravity: { systemPrompt: { append: NATIVE_TOOLS_BLOCKED_NOTE } } } });
+
+			configure("none");
+			const second = await turn(runtime, [user("a"), first, user("b", 2)], "tools");
+			expect(second.stopReason).toBe("stop");
+			expect(sessionRequests().at(-1)?.meta).toEqual({ antigravity: {} });
 
 			configure("all");
-			expect((await turn(runtime, [user("a"), first, user("b", 2)], "tools")).stopReason).toBe("stop");
-			expect(connections).toHaveLength(2);
+			expect((await turn(runtime, [user("a"), first, user("b", 2), second, user("c", 3)], "tools")).stopReason).toBe("stop");
+			expect(connections).toHaveLength(3);
 			expect(sessionRequests().at(-1)?.meta).toEqual({ antigravity: {} });
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
+	it("fails the turn on an unknown nativeTools value instead of choosing an agent", async () => {
+		const { root, runtime, entries } = setup();
+		const agentDir = path.join(root, "agent");
+		vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+		try {
+			fs.mkdirSync(path.join(agentDir, "antigravity-acp-provider"), { recursive: true });
+			fs.writeFileSync(path.join(agentDir, "antigravity-acp-provider", "config.json"), JSON.stringify({ nativeTools: "nnone" }));
+			const reply = await turn(runtime, [user("a")], "typo");
+			expect(reply.stopReason).toBe("error");
+			expect(reply.errorMessage).toContain("nativeTools");
+			expect(entries().some((entry) => entry.method === "session/new")).toBe(false);
 		} finally {
 			vi.unstubAllEnvs();
 		}
@@ -831,11 +850,11 @@ describe("context handoff transport", () => {
 });
 
 describe("tool projection diagnostics", () => {
-	it.each([undefined, "no-mcp"])("reports omitted tools and their reasons (agent=%s)", async (scenario) => {
-		const { runtime } = setup(scenario);
+	it("reports omitted tools and their reasons", async () => {
+		const { runtime } = setup();
 		const writer = runtime.stream(model, { tools: [{ name: "unsupported", description: "bad", parameters: Type.String() }], messages: [user("hello")] }, { sessionId: "omissions", apiKey: "test-key" });
 		await drain(writer);
-		expect((await runtime.snapshot()).processes[0]?.omittedTools).toEqual([{ name: "unsupported", reason: expect.stringContaining(scenario ? "MCP over HTTP" : "not_object") }]);
+		expect((await runtime.snapshot()).processes[0]?.omittedTools).toEqual([{ name: "unsupported", reason: expect.stringContaining("not_object") }]);
 	});
 
 	it("revalidates changed tools before a continuation early return", async () => {
@@ -853,6 +872,26 @@ describe("tool projection diagnostics", () => {
 		// The parked prompt cannot use the new tool set, so it is retired and the result is imported.
 		expect(prompts[1]?.prompt).toEqual([{ type: "text", text: "Continue from the selected Pi history." }]);
 		expect(history.native.materialized.at(-1)?.records.map((record) => record.kind)).toEqual(["user", "assistant", "result"]);
+	});
+
+	it("carries a steering message on the parked call's result instead of rebuilding the turn", async () => {
+		const { runtime, entries, history } = setup();
+		const first = await drain(runtime.stream(model, { tools, messages: [user("use bridge")] }, { sessionId: "steering", apiKey: "test-key" }));
+		const call = first.content.find((block) => block.type === "toolCall");
+		if (call?.type !== "toolCall") throw new Error("missing tool");
+		const result = { role: "toolResult" as const, toolCallId: call.id, toolName: call.name, content: [{ type: "text" as const, text: "tool output" }], isError: false, timestamp: 2 };
+		const steered = [user("use bridge"), first, result, user("STEER_NOW", 3)];
+		const reply = await drain(runtime.stream(model, { tools, messages: steered }, { sessionId: "steering", apiKey: "test-key" }));
+		expect(reply.stopReason).toBe("stop");
+		const text = reply.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("");
+		expect(text).toContain("tool output");
+		expect(text).toContain("STEER_NOW");
+		expect(entries().filter((entry) => entry.method === "session/prompt")).toHaveLength(1);
+		expect(history.native.materialized).toHaveLength(0);
+		// The native history now holds the steered history, so the next prompt continues it.
+		await drain(runtime.stream(model, { tools, messages: [...steered, reply, user("next", 4)] }, { sessionId: "steering", apiKey: "test-key" }));
+		expect(history.native.materialized).toHaveLength(0);
+		expect(entries().filter((entry) => entry.method === "session/new")).toHaveLength(1);
 	});
 
 	it("keeps tools beyond 64, excludes the permission broker and fingerprints descriptions/omissions", () => {
