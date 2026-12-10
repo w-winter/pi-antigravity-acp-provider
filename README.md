@@ -59,7 +59,7 @@ One Antigravity prompt normally spans the whole turn. While Pi runs a tool, Anti
 
 The provider serves Pi's active tools from an authenticated MCP server inside the Pi process. Pi executes the calls, so Pi's hooks and permission extensions apply to them. Each Antigravity process lists that server in its private `mcp_config.json`, and every tool is declared to the model with its own schema. `doctor` names any Pi tool the bridge cannot offer and why.
 
-Antigravity's own built-in tools, such as `run_command`, `read_file` and `invoke_subagent`, are on by default. The `nativeTools` setting can ask the model to prefer Pi's tools, deny the built-in tools or remove them, as described in [Settings](#settings).
+Antigravity's own built-in tools, such as `run_command`, `read_file` and `invoke_subagent`, are also available by default, and a note in Antigravity's system prompt asks the model to prefer Pi's tools. The `nativeTools` setting can drop the note, deny the built-in tools or remove them, as described in [Settings](#settings).
 
 ### The next turn: resume or rebuild
 
@@ -142,7 +142,7 @@ Settings live in `$PI_CODING_AGENT_DIR/antigravity-acp-provider/config.json`, wh
 | `permissions` | `default`, `auto_edit`, `yolo` | `yolo` |
 | `runtimeUpdates` | `automatic`, `notify`, `manual`; see [Runtime updates](docs/RUNTIME-UPDATES.md) | `automatic` |
 | `toolActivity` | `off`, `compact` (one line per Antigravity tool call), `full` (every update and its details) | `compact` |
-| `nativeTools` | `all`, `preferMcp`, `blocked`, `none`; see below | `all` |
+| `nativeTools` | `all`, `preferMcp`, `blocked`, `none`; see below | `preferMcp` |
 
 Records of the Antigravity conversations each Pi session uses are saved beside the config in `native-sessions.json`, with receipts in `native-history/` and a log of history operations in `history-events.jsonl`.
 
@@ -152,8 +152,8 @@ Records of the Antigravity conversations each Pi session uses are saved beside t
 
 | `nativeTools` | Agent | Built-in tools | Antigravity's system prompt |
 |---|---|---|---|
-| `"all"` (default) | Antigravity's standard agent | available | unchanged |
-| `"preferMcp"` | Antigravity's standard agent | available | unchanged, plus a note asking the model to prefer the MCP tools |
+| `"all"` | Antigravity's standard agent | available | unchanged |
+| `"preferMcp"` (default) | Antigravity's standard agent | available | unchanged, plus a note asking the model to prefer the MCP tools |
 | `"blocked"` | Antigravity's standard agent | declared, but every call is denied | unchanged, plus a note that the built-in tools are disabled |
 | `"none"` | the provider's own agent | not declared | replaced by a one-line agent prompt |
 

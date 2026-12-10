@@ -60,10 +60,10 @@ export function loadConfig(file = resolveConfigPath()): AntigravityAcpConfig {
 		parsed = CONFIG_FILE.parse(JSON.parse(fs.readFileSync(file, "utf8")));
 	} catch {
 		// Missing or malformed configuration uses the documented defaults.
-		return { permissions: "yolo", runtimeUpdates: "automatic", toolActivity: "compact", nativeTools: "all" };
+		return { permissions: "yolo", runtimeUpdates: "automatic", toolActivity: "compact", nativeTools: "preferMcp" };
 	}
 	// nativeTools decides whether Antigravity runs a custom agent, so an unknown value fails instead of picking one.
-	const nativeTools = NATIVE_TOOLS_MODE.default("all").safeParse(parsed.nativeTools);
+	const nativeTools = NATIVE_TOOLS_MODE.default("preferMcp").safeParse(parsed.nativeTools);
 	if (!nativeTools.success) {
 		throw new AntigravityAcpError("invalid_input", `${file}: nativeTools must be "all", "preferMcp", "blocked" or "none"`);
 	}
