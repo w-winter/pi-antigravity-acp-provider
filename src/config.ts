@@ -47,10 +47,6 @@ export function resolveDefaultPiConfigPath(): string {
 	return path.join(os.homedir(), ".pi", "agent", "antigravity-acp-provider", "config.json");
 }
 
-export function resolveLegacyGeminiConfigPath(): string {
-	return path.join(os.homedir(), ".pi", "agent", "gemini-acp-provider", "config.json");
-}
-
 
 
 export function loadConfig(file = resolveConfigPath()): AntigravityAcpConfig {
@@ -99,16 +95,7 @@ function migrateConfig(targetFile = resolveConfigPath()): void {
 	if (fs.existsSync(targetFile)) return;
 
 	const defaultPiConfig = resolveDefaultPiConfigPath();
-	if (targetFile !== defaultPiConfig && fs.existsSync(defaultPiConfig)) {
-		copyConfig(defaultPiConfig, targetFile);
-		return;
-	}
-
-	const legacyGeminiConfig = resolveLegacyGeminiConfigPath();
-	if (fs.existsSync(legacyGeminiConfig)) {
-		copyConfig(legacyGeminiConfig, targetFile);
-		return;
-	}
+	if (targetFile !== defaultPiConfig && fs.existsSync(defaultPiConfig)) copyConfig(defaultPiConfig, targetFile);
 }
 
 function copyConfig(source: string, destination: string): void {

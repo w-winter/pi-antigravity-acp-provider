@@ -44,7 +44,7 @@ src/
     server.ts                 # expose active compatible Pi tools
     round-trips.ts            # parked Pi tool execution
   diagnostics/
-    command.ts                # /gemini-acp doctor/status
+    command.ts                # /antigravity-acp doctor/status
     snapshot.ts               # redacted runtime state
   lifecycle.ts                # one idempotent shutdown coordinator
 test/
@@ -63,14 +63,14 @@ The extension entry must contain no transport or protocol logic. It creates one 
 
 A complete provider has:
 
-- id `gemini-acp`, name `Gemini CLI (ACP)`;
+- id `antigravity-acp`, name `Google Antigravity (ACP)`;
 - ambient/API-key auth adapter;
 - synchronous fallback models;
 - `refreshModels` that obtains and publishes an authenticated ACP catalog;
 - shared `stream`/`streamSimple` implementation;
 - no network `baseUrl` because requests go to a local child.
 
-Use a custom API id such as `gemini-acp`. Model ids should equal ACP `modelId` unless collision/normalization forces an encoding. Names come from ACP. Store the upstream id separately only if Pi ids must be transformed.
+Use the custom API id `antigravity-acp`. Model ids should equal ACP `modelId` unless collision/normalization forces an encoding. Names come from ACP. Store the upstream id separately only if Pi ids must be transformed.
 
 ### Runtime/session manager
 

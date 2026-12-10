@@ -6,6 +6,7 @@ This file lists notable changes to this fork, newest first. The fork has no vers
 
 ### Changed
 
+- Removed the `/gemini-acp` command alias and the copying of settings from `~/.pi/agent/gemini-acp-provider/config.json`. Both served users of upstream's earlier Gemini CLI provider, which this fork never had. `/antigravity-acp` is the only command.
 - **`preferMcp` is the default.** Without a `nativeTools` setting, the model saw Antigravity's built-in tools beside Pi's with no guidance on which to use. Pi's hooks and history never see a built-in tool's steps. The default is now `"preferMcp"`, which keeps Antigravity's standard agent and its built-in tools and adds the note asking the model to prefer Pi's tools. Set `"nativeTools": "all"` to run without the note. The first prompt after the change rebuilds each conversation under the new setting.
 - **A `preferMcp` note built from the session's tools.** The note named Pi's `read`, `edit`, `write` and `bash` tools even when the session did not declare them, gave the model no reason to prefer them, and left it unclear whether Antigravity's guidance on reading and searching still applied. The note now names only the declared tools, says that built-in tool calls skip Pi's hooks and history, and tells the model to keep following Antigravity's guidance through the MCP tools' own parameters. When `codemode` is declared, the note recommends it for batching tool calls.
 

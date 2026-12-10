@@ -10,8 +10,8 @@ Client initialize request:
 {
   "protocolVersion": 1,
   "clientInfo": {
-    "name": "pi-gemini-acp-provider",
-    "title": "Pi Gemini ACP Provider",
+    "name": "pi-antigravity-acp-provider",
+    "title": "Pi Antigravity ACP Provider",
     "version": "<package-version>"
   },
   "clientCapabilities": {
@@ -81,7 +81,7 @@ ACP v1 prompt has no independent Pi-equivalent system role. On a fresh binding, 
 {
   "type": "resource",
   "resource": {
-    "uri": "urn:pi:gemini-acp:context/<session>/<revision>",
+    "uri": "urn:pi:antigravity-acp:context/<random UUID>",
     "mimeType": "text/markdown",
     "text": "...bounded reconstruction..."
   }
@@ -118,7 +118,7 @@ Images/resources in agent message chunks are unsupported by Pi assistant model o
 3. Open `thinking_start`.
 4. Append `thinking_delta`.
 
-Do not invent hidden chain-of-thought. Forward only the thought summary text Gemini ACP explicitly emits. Redact nothing except secrets accidentally present in diagnostics; user-visible content should remain faithful.
+Do not invent hidden chain-of-thought. Forward only the thought summary text Antigravity explicitly emits. Redact nothing except secrets accidentally present in diagnostics; user-visible content should remain faithful.
 
 ### Tool calls and updates
 
@@ -288,7 +288,7 @@ Race handling:
 
 | Class | Example | User action / recovery |
 |---|---|---|
-| `auth` | ACP `-32000`, missing key | `/login gemini-acp`; process can be replaced |
+| `auth` | ACP `-32000`, missing key | `/login` with Google Antigravity (ACP); process can be replaced |
 | `model` | unsupported model id | refresh models/select available model |
 | `rate_limit` | 429 | retry later; no automatic account rotation |
 | `protocol` | malformed JSON/response | show versions; kill process; file bug |

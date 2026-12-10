@@ -99,17 +99,14 @@ describe("extension entry point", () => {
 		const { pi } = await load("parent");
 		expect(registry.get("antigravity-acp")).toBe(pi.providers[0]);
 		expect(pi.tools.has(PERMISSION_TOOL_NAME)).toBe(true);
-		expect([...pi.commands.keys()]).toEqual(["antigravity-acp", "gemini-acp"]);
+		expect([...pi.commands.keys()]).toEqual(["antigravity-acp"]);
 	});
 
 	it("completes arguments on the existing commands without opening an ACP connection", async () => {
 		const { pi, ctx } = await load("parent");
-		for (const name of ["antigravity-acp", "gemini-acp"]) {
-			const complete = pi.commands.get(name)!.getArgumentCompletions!;
-			expect(await complete("tool-activity f")).toEqual([{ value: "tool-activity full", label: "full" }]);
-			expect(await complete("doctor --v")).toEqual([{ value: "doctor --verbose", label: "--verbose" }]);
-		}
-		expect([...pi.commands.keys()]).toEqual(["antigravity-acp", "gemini-acp"]);
+		const complete = pi.commands.get("antigravity-acp")!.getArgumentCompletions!;
+		expect(await complete("tool-activity f")).toEqual([{ value: "tool-activity full", label: "full" }]);
+		expect(await complete("doctor --v")).toEqual([{ value: "doctor --verbose", label: "--verbose" }]);
 		expect(connections).toHaveLength(0);
 		const items = (await pi.commands.get("antigravity-acp")!.getArgumentCompletions!("tool-activity o"))!;
 		// SAFETY: the command handler reads only the ui and model-registry fields this test context provides.

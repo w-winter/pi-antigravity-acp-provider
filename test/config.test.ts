@@ -8,7 +8,6 @@ import {
 	resolveConfigPath,
 	resolveConfigRoot,
 	resolveDefaultPiConfigPath,
-	resolveLegacyGeminiConfigPath,
 	resolvePiAgentDir,
 	savePermissionMode,
 	saveRuntimeUpdateMode,
@@ -83,7 +82,6 @@ describe("permission configuration", () => {
 		expect(resolveConfigRoot()).toBe(path.join(defaultAgentDir, "antigravity-acp-provider"));
 		expect(resolveConfigPath()).toBe(path.join(defaultAgentDir, "antigravity-acp-provider", "config.json"));
 		expect(resolveDefaultPiConfigPath()).toBe(path.join(defaultAgentDir, "antigravity-acp-provider", "config.json"));
-		expect(resolveLegacyGeminiConfigPath()).toBe(path.join(defaultAgentDir, "gemini-acp-provider", "config.json"));
 	});
 
 	it("respects PI_CODING_AGENT_DIR environment variable", () => {
@@ -123,24 +121,6 @@ describe("permission configuration", () => {
 
 		process.env.PI_CODING_AGENT_DIR = "   ";
 		expect(resolvePiAgentDir()).toBe(defaultAgentDir);
-	});
-
-	it("migrates legacy gemini-acp-provider configuration from default agent directory", () => {
-		const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "fake-gemini-home-"));
-		directories.push(fakeHome);
-		vi.spyOn(os, "homedir").mockReturnValue(fakeHome);
-		delete process.env.PI_CODING_AGENT_DIR;
-
-		const legacyDir = path.join(fakeHome, ".pi", "agent", "gemini-acp-provider");
-		fs.mkdirSync(legacyDir, { recursive: true });
-		fs.writeFileSync(
-			path.join(legacyDir, "config.json"),
-			JSON.stringify({ permissions: "auto_edit", runtimeUpdates: "manual" }),
-		);
-
-		expect(loadConfig()).toEqual({ permissions: "auto_edit", runtimeUpdates: "manual", toolActivity: "compact", nativeTools: "preferMcp" });
-		const targetFile = path.join(fakeHome, ".pi", "agent", "antigravity-acp-provider", "config.json");
-		expect(fs.existsSync(targetFile)).toBe(true);
 	});
 
 	it("migrates configuration from default Pi agent directory when PI_CODING_AGENT_DIR is custom", () => {

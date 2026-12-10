@@ -183,7 +183,7 @@ Type `/antigravity-acp ` to autocomplete subcommands and their options.
 
 `logout`/`account` runs Antigravity's own logout and empties `native-sessions.json`. Because `agy` and this provider share one sign-in, sign in again afterwards with either one. Antigravity's own conversation files stay on disk. Run Pi's `/logout` afterward to remove the Pi credential marker, then `/login` for the new account. `update` checks Google's `agy` release manifest and installs the qualified release if it is missing.
 
-On first use of a custom Pi profile without a config, existing permission and update settings are copied from the default agent directory (or the legacy Gemini-provider config). Existing custom configs are never overwritten, and saved sessions are not copied. **Custom Pi profiles do not isolate Antigravity accounts or managed runtimes:** Antigravity's credentials and runtime installation remain in their shared locations.
+On first use of a custom Pi profile without a config, existing permission and update settings are copied from the default agent directory. Existing custom configs are never overwritten, and saved sessions are not copied. **Custom Pi profiles do not isolate Antigravity accounts or managed runtimes:** Antigravity's credentials and runtime installation remain in their shared locations.
 
 ### Quota
 

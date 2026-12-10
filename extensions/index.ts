@@ -300,10 +300,6 @@ export function registerAntigravityAcp(
 		},
 	};
 	pi.registerCommand("antigravity-acp", commandDefinition);
-	pi.registerCommand("gemini-acp", {
-		...commandDefinition,
-		description: "Deprecated alias for /antigravity-acp",
-	});
 
 	pi.on("session_start", async (_event, ctx) => {
 		const mode = loadConfig().runtimeUpdates;
