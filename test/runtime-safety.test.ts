@@ -18,7 +18,7 @@ import type { PermissionMode } from "../src/config.js";
 import type { AntigravityQuotaSnapshot } from "../src/acp/usage-quota.js";
 import type { PiEventWriter } from "../src/stream/pi-events.js";
 import { piToolFingerprint, PiMcpBridge } from "../src/mcp/bridge.js";
-import { NATIVE_TOOLS_BLOCKED_NOTE, NATIVE_TOOLS_PREFER_MCP_NOTE } from "../src/acp/native-tools.js";
+import { NATIVE_TOOLS_BLOCKED_NOTE, preferMcpNote } from "../src/acp/native-tools.js";
 import { awaitContinuation, requestPermission, requestPiTool } from "../src/turn.js";
 
 const fakeAgent = fileURLToPath(new URL("./fixtures/fake-agent.mjs", import.meta.url));
@@ -215,7 +215,39 @@ describe("Antigravity built-in tools", () => {
 			configure("preferMcp");
 			expect((await turn(runtime, [user("a"), first, user("b", 2), second, user("c", 3), third, user("d", 4)], "tools")).stopReason).toBe("stop");
 			expect(connections).toHaveLength(4);
-			expect(sessionRequests().at(-1)?.meta).toEqual({ antigravity: { systemPrompt: { append: NATIVE_TOOLS_PREFER_MCP_NOTE } } });
+			expect(sessionRequests().at(-1)?.meta).toEqual({ antigravity: { systemPrompt: { append: preferMcpNote([]) } } });
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
+	it("names only the Pi tools the session declares in the preferMcp note, and sends a new note when they change", async () => {
+		const { root, runtime, entries } = setup();
+		const agentDir = path.join(root, "agent");
+		vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+		try {
+			fs.mkdirSync(path.join(agentDir, "antigravity-acp-provider"), { recursive: true });
+			fs.writeFileSync(path.join(agentDir, "antigravity-acp-provider", "config.json"), JSON.stringify({ nativeTools: "preferMcp" }));
+			const tool = (name: string) => ({ name, description: name, parameters: Type.Object({ value: Type.String() }) });
+			// The bridge omits a tool whose schema is not an object, so the note must not name it.
+			const omittedEdit = { name: "edit", description: "invalid schema", parameters: Type.String() };
+			const sentOptions = () => entries().filter((entry) => ["session/new", "session/load", "session/resume"].includes(entry.method)).at(-1)?.meta;
+			const optionsWith = (note: string) => ({ antigravity: { systemPrompt: { append: note } } });
+
+			const readOnlyNote = preferMcpNote(["read"]);
+			expect(readOnlyNote).not.toContain("mcp_pi-bridge_pi_edit");
+			expect(readOnlyNote).not.toContain("mcp_pi-bridge_pi_codemode");
+			const first = await drain(runtime.stream(model, { tools: [tool("read"), omittedEdit], messages: [user("inspect")] }, { sessionId: "prefer-mcp-tools", apiKey: "test-key" }));
+			expect(first.stopReason).toBe("stop");
+			expect(sentOptions()).toEqual(optionsWith(readOnlyNote));
+
+			// The session declares these tools in another order, which does not change the note.
+			const fullNote = preferMcpNote(["read", "edit", "codemode"]);
+			expect(fullNote).toContain("mcp_pi-bridge_pi_edit");
+			expect(fullNote).toContain("mcp_pi-bridge_pi_codemode");
+			const second = await drain(runtime.stream(model, { tools: [tool("codemode"), tool("edit"), tool("read")], messages: [user("inspect"), first, user("now edit", 2)] }, { sessionId: "prefer-mcp-tools", apiKey: "test-key" }));
+			expect(second.stopReason).toBe("stop");
+			expect(sentOptions()).toEqual(optionsWith(fullNote));
 		} finally {
 			vi.unstubAllEnvs();
 		}

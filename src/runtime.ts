@@ -705,7 +705,7 @@ export class AntigravityRuntime {
 			assertCurrent();
 			await authenticateForCredential(connection, initialize, request.apiKey, signal);
 			assertCurrent();
-			opened = await this.openGeneration(request, connection, initialize);
+			opened = await this.openGeneration(request, connection, initialize, projection.bridge?.piToolNames ?? []);
 			assertCurrent();
 			const mode = await this.confirmSessionPolicy(connection, opened.session, request.acpModelId, plan.kind !== "new", signal);
 			assertCurrent();
@@ -724,9 +724,10 @@ export class AntigravityRuntime {
 		request: BindingRequest,
 		connection: AntigravityAcpConnection,
 		initialize: InitializeResponse,
+		declaredPiTools: readonly string[],
 	): Promise<OpenedGeneration> {
 		const { plan, owner, persistent, signal } = request;
-		const options = antigravitySessionOptions(request.nativeTools);
+		const options = antigravitySessionOptions(request.nativeTools, declaredPiTools);
 		if (plan.kind !== "new") {
 			const restored = await restoreSession(connection, initialize, plan.record.nativeSessionId, owner.cwd, options, signal);
 			return {

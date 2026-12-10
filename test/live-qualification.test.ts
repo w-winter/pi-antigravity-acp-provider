@@ -116,7 +116,7 @@ describe.skipIf(!enabled)("live Antigravity ACP qualification", () => {
 		const acp = connection({ mcpServer: server });
 		try {
 			await acp.initialize();
-			const session = await acp.newSession(process.cwd(), undefined, [], antigravitySessionOptions("none"));
+			const session = await acp.newSession(process.cwd(), undefined, [], antigravitySessionOptions("none", []));
 			await acp.setMode(session.sessionId, "yolo");
 			await acp.setModel(session.sessionId, "gemini-4-hydrogen-low");
 			const response = await acp.prompt({

@@ -2,6 +2,12 @@
 
 This file lists notable changes to this fork, newest first. The fork has no version numbers of its own, so changes are grouped by the date they landed on main. It started from upstream 0.1.21 ([`4e827f6`](https://github.com/zacbemis/pi-antigravity-acp-provider/commit/4e827f6)). Upstream's [release notes](docs/releases/) cover earlier history. Each entry says what was wrong or missing, then what the provider does now.
 
+## 2026-12-10
+
+### Changed
+
+- **A `preferMcp` note built from the session's tools.** The note named Pi's `read`, `edit`, `write` and `bash` tools even when the session did not declare them, gave the model no reason to prefer them, and left it unclear whether Antigravity's guidance on reading and searching still applied. The note now names only the declared tools, says that built-in tool calls skip Pi's hooks and history, and tells the model to keep following Antigravity's guidance through the MCP tools' own parameters. When `codemode` is declared, the note recommends it for batching tool calls.
+
 ## 2026-12-09
 
 ### Added

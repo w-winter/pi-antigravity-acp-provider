@@ -64,6 +64,7 @@ export function planToolProjection(tools: readonly Tool[]): ToolOmission[] {
 export class PiMcpBridge {
 	readonly fingerprint: string;
 	readonly omissions: ToolOmission[] = [];
+	readonly piToolNames: readonly string[];
 	private readonly token = crypto.randomUUID().replaceAll("-", "");
 	private readonly tools: BridgeTool[];
 	private server: ReturnType<typeof createServer> | undefined;
@@ -71,6 +72,7 @@ export class PiMcpBridge {
 
 	constructor(private readonly options: PiMcpBridgeOptions) {
 		this.tools = projectTools(options.tools, this.omissions);
+		this.piToolNames = this.tools.map((tool) => tool.piName);
 		this.fingerprint = projectionFingerprint(this.tools, this.omissions);
 	}
 
