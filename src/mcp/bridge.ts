@@ -3,6 +3,7 @@ import {
 	CallToolRequestSchema,
 	ListToolsRequestSchema,
 	type CallToolResult,
+	type ListToolsResult,
 } from "@modelcontextprotocol/sdk/types.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -65,19 +66,31 @@ export class PiMcpBridge {
 	readonly fingerprint: string;
 	readonly omissions: ToolOmission[] = [];
 	readonly piToolNames: readonly string[];
-	private readonly token = crypto.randomUUID().replaceAll("-", "");
-	private readonly tools: BridgeTool[];
+	private readonly expectedBearer = Buffer.from(`Bearer ${crypto.randomUUID().replaceAll("-", "")}`);
+	private readonly toolsByName: Map<string, BridgeTool>;
+	private readonly listedTools: ListToolsResult;
 	private server: ReturnType<typeof createServer> | undefined;
 	private url: string | undefined;
 
 	constructor(private readonly options: PiMcpBridgeOptions) {
-		this.tools = projectTools(options.tools, this.omissions);
-		this.piToolNames = this.tools.map((tool) => tool.piName);
-		this.fingerprint = projectionFingerprint(this.tools, this.omissions);
+		const tools = projectTools(options.tools, this.omissions);
+		this.piToolNames = tools.map((tool) => tool.piName);
+		this.fingerprint = projectionFingerprint(tools, this.omissions);
+		this.toolsByName = new Map(tools.map((tool) => [tool.mcpName, tool]));
+		this.listedTools = {
+			tools: tools.map((tool) => ({
+				name: tool.mcpName,
+				description: tool.description,
+				// SAFETY: projectToolSchema accepts only object roots and validates each property schema.
+				inputSchema: tool.inputSchema as ListToolsResult["tools"][number]["inputSchema"],
+				// agy otherwise loads a configured server's tools lazily, through a generic call tool.
+				_meta: { "antigravity/alwaysLoad": true },
+			})),
+		};
 	}
 
 	get empty(): boolean {
-		return this.tools.length === 0;
+		return this.toolsByName.size === 0;
 	}
 
 	async start(): Promise<HttpMcpServer | undefined> {
@@ -117,7 +130,7 @@ export class PiMcpBridge {
 			type: "http",
 			name: PI_MCP_SERVER_NAME,
 			url: this.url,
-			headers: [{ name: "Authorization", value: `Bearer ${this.token}` }],
+			headers: [{ name: "Authorization", value: this.expectedBearer.toString("utf8") }],
 		};
 	}
 
@@ -126,7 +139,7 @@ export class PiMcpBridge {
 			response.writeHead(405).end();
 			return;
 		}
-		if (!validBearerToken(request.headers.authorization, this.token)) {
+		if (!validBearerToken(request.headers.authorization, this.expectedBearer)) {
 			response.writeHead(401).end();
 			return;
 		}
@@ -135,17 +148,9 @@ export class PiMcpBridge {
 			{ name: "pi-antigravity-acp-tools", version: PACKAGE_VERSION },
 			{ capabilities: { tools: {} } },
 		);
-		protocol.setRequestHandler(ListToolsRequestSchema, () => ({
-			tools: this.tools.map((tool) => ({
-				name: tool.mcpName,
-				description: tool.description,
-				inputSchema: tool.inputSchema as { type: "object"; properties?: Record<string, object> },
-				// agy otherwise loads a configured server's tools lazily, through a generic call tool.
-				_meta: { "antigravity/alwaysLoad": true },
-			})),
-		}));
+		protocol.setRequestHandler(ListToolsRequestSchema, () => this.listedTools);
 		protocol.setRequestHandler(CallToolRequestSchema, async (call, extra) => {
-			const tool = this.tools.find((candidate) => candidate.mcpName === call.params.name);
+			const tool = this.toolsByName.get(call.params.name);
 			if (!tool) return toolError("Unknown or inactive Pi tool");
 			const args = call.params.arguments ?? {};
 			try {
@@ -250,12 +255,12 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
 		if (size > BODY_LIMIT) throw new AntigravityAcpError("invalid_input", "MCP request body is too large");
 		chunks.push(bytes);
 	}
-	return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+	const body = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks);
+	return JSON.parse(body.toString("utf8"));
 }
 
-function validBearerToken(header: string | undefined, token: string): boolean {
+function validBearerToken(header: string | undefined, expected: Buffer): boolean {
 	const actual = Buffer.from(header ?? "");
-	const expected = Buffer.from(`Bearer ${token}`);
 	return actual.byteLength === expected.byteLength && timingSafeEqual(actual, expected);
 }
 

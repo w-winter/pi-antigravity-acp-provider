@@ -58,6 +58,41 @@ describe("boundedNdjsonStream", () => {
 		await expect(reader.read()).rejects.toThrow("exceeds 1024 bytes");
 	});
 
+	it.each([false, true])("rejects an oversized tail immediately after a valid frame (closeOnProtocolError: %s)", async (closeOnProtocolError) => {
+		const input = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(encoder.encode(`{"jsonrpc":"2.0","id":1,"result":{}}\n${"x".repeat(1_025)}`));
+			},
+		});
+		let protocolError: Error | undefined;
+		const stream = boundedNdjsonStream(new WritableStream<Uint8Array>(), input, {
+			maxFrameBytes: 1_024,
+			closeOnProtocolError,
+			onProtocolError: (error) => { protocolError = error; },
+		});
+		const reader = stream.readable.getReader();
+		expect((await reader.read()).value).toMatchObject({ id: 1 });
+		expect(protocolError?.message).toContain("exceeds 1024 bytes");
+		if (closeOnProtocolError) expect((await reader.read()).done).toBe(true);
+		else await expect(reader.read()).rejects.toThrow("exceeds 1024 bytes");
+	});
+
+	it("preserves a split frame after a burst of complete frames, including at EOF", async () => {
+		const frames = Array.from({ length: 200 }, (_, id) => ({ jsonrpc: "2.0", id, result: {} }));
+		const input = new ReadableStream<Uint8Array>({
+			start(controller) {
+				const batch = frames.map((frame) => JSON.stringify(frame)).join("\n");
+				controller.enqueue(encoder.encode(batch.slice(0, -1)));
+				controller.enqueue(encoder.encode("}"));
+				controller.close();
+			},
+		});
+		const stream = boundedNdjsonStream(new WritableStream<Uint8Array>(), input, { maxFrameBytes: 1_024 });
+		const values: AnyMessage[] = [];
+		for await (const value of stream.readable) values.push(value);
+		expect(values).toEqual(frames);
+	});
+
 	it("writes one NDJSON frame", async () => {
 		const chunks: Uint8Array[] = [];
 		const output = new WritableStream<Uint8Array>({ write: (chunk) => void chunks.push(chunk) });
