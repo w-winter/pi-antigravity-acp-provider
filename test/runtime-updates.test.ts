@@ -24,7 +24,7 @@ beforeEach(() => {
 	binary = path.join(home, ".local", "opt", "pi-antigravity-acp", "versions", QUALIFIED_CLI_RELEASE.binarySha256, "agy");
 	vi.stubEnv("PI_CODING_AGENT_DIR", path.join(home, ".pi", "agent"));
 	pinFixtureDigests(new Map([[sha256(fixture), QUALIFIED_CLI_RELEASE.binarySha256]]));
-	latestVersion = "1.5.28";
+	latestVersion = "1.5.31";
 	fetchMock = vi.fn<typeof fetch>(async (url) => {
 		if (url === QUALIFIED_CLI_RELEASE.archiveUrl) return new Response("corrupt archive");
 		return Response.json({
@@ -47,8 +47,8 @@ describe("CLI updates through the provider facade", () => {
 	it("retains the qualified CLI and translates pending release status for extension callers", async () => {
 		installQualifiedCli(home, fixture);
 		await expect(checkAntigravityAcpUpdate(true)).resolves.toMatchObject({
-			installedVersion: "1.5.27", latestVersion: "1.5.28", approvedVersion: "1.5.27",
-			updateAvailable: false, approvalPending: false, pendingVersion: "1.5.28", managed: true,
+			installedVersion: QUALIFIED_CLI_RELEASE.version, latestVersion: "1.5.31", approvedVersion: QUALIFIED_CLI_RELEASE.version,
+			updateAvailable: false, approvalPending: false, pendingVersion: "1.5.31", managed: true,
 			launch: { command: binary, source: "managed" },
 		});
 		fetchMock.mockClear();
@@ -56,7 +56,7 @@ describe("CLI updates through the provider facade", () => {
 		await expect(ensureAntigravityAcpReady()).resolves.toEqual({ kind: "ready" });
 		expect(fetchMock).not.toHaveBeenCalled();
 		await expect(updateAntigravityAcpRuntime()).resolves.toEqual({
-			version: "1.5.27", changed: false, binary,
+			version: QUALIFIED_CLI_RELEASE.version, changed: false, binary,
 		});
 		expect(fetchMock.mock.calls.some(([url]) => url === QUALIFIED_CLI_RELEASE.archiveUrl)).toBe(false);
 	});
@@ -65,18 +65,18 @@ describe("CLI updates through the provider facade", () => {
 		installQualifiedCli(home, fixture);
 		const announced = new Set<string>();
 		const first = await checkAntigravityAcpSessionUpdate("automatic", announced);
-		expect(first.pendingNotice).toMatch(/1\.5\.28.*qualification/);
+		expect(first.pendingNotice).toMatch(/1\.5\.31.*qualification/);
 		expect((await checkAntigravityAcpSessionUpdate("notify", announced)).pendingNotice).toBeUndefined();
-		latestVersion = "1.5.29";
+		latestVersion = "1.5.32";
 		await checkAntigravityAcpUpdate(true);
-		expect((await checkAntigravityAcpSessionUpdate("manual", announced)).pendingNotice).toMatch(/1\.5\.29/);
-		expect([...announced]).toEqual(["1.5.28", "1.5.29"]);
+		expect((await checkAntigravityAcpSessionUpdate("manual", announced)).pendingNotice).toMatch(/1\.5\.32/);
+		expect([...announced]).toEqual(["1.5.31", "1.5.32"]);
 	});
 
 	it("does not report a notice when the latest release is qualified", async () => {
 		installQualifiedCli(home, fixture);
 		fetchMock.mockResolvedValue(Response.json({
-			version: "1.5.27", url: QUALIFIED_CLI_RELEASE.archiveUrl, sha512: QUALIFIED_CLI_RELEASE.archiveSha512,
+			version: QUALIFIED_CLI_RELEASE.version, url: QUALIFIED_CLI_RELEASE.archiveUrl, sha512: QUALIFIED_CLI_RELEASE.archiveSha512,
 		}));
 		const announced = new Set<string>();
 		expect((await checkAntigravityAcpSessionUpdate("notify", announced)).pendingNotice).toBeUndefined();

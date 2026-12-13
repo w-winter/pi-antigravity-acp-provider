@@ -2,6 +2,19 @@
 
 This file lists notable changes to this fork, newest first. The fork has no version numbers of its own, so changes are grouped by the date they landed on main. It started from upstream 0.1.21 ([`4e827f6`](https://github.com/zacbemis/pi-antigravity-acp-provider/commit/4e827f6)). Upstream's [release notes](docs/releases/) cover earlier history. Each entry says what was wrong or missing, then what the provider does now.
 
+## 2026-12-14
+
+### Changed
+
+- The provider runs Google's `agy acp` 1.5.30 on Apple silicon macOS. The first prompt after upgrading rebuilds each session from Pi's selected history. The context window stays at 492,000 tokens.
+- Adapted [nguyen-tran-100x's stream and bridge optimizations](https://github.com/zacbemis/pi-antigravity-acp-provider/pull/167). When several ACP messages arrive together, the provider copies the remaining bytes once per chunk instead of after every message. The MCP bridge prepares the tool list and name lookup once per bridge.
+
+### Fixed
+
+- A previous release's selection record could block an upgrade as if the installation were corrupt. The installer now verifies the new binary before changing the selection.
+- An oversized partial ACP message after a complete one could go undetected until more data arrived. The provider now reports it immediately.
+- Adapted [Zac Bemis's diagnostics for invalid tool arguments](https://github.com/zacbemis/pi-antigravity-acp-provider/pull/168). When a model sends invalid arguments, the bridge tells it which fields failed validation and what arguments the tool expects.
+
 ## 2026-12-10
 
 ### Changed

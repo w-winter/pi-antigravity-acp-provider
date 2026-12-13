@@ -80,12 +80,12 @@ describe("qualified CLI installation", () => {
 		expect(fetchMock).not.toHaveBeenCalled();
 		const result = await updateCliRuntime();
 		expect(result).toEqual({
-			version: "1.5.27", changed: true,
+			version: QUALIFIED_CLI_RELEASE.version, changed: true,
 			binary: path.join(root, "versions", QUALIFIED_CLI_RELEASE.binarySha256, "agy"),
 		});
 		expect(resolveCliRuntime()).toEqual({
-			command: result.binary, version: "1.5.27",
-			contractId: "agy-cli-1.5.27-darwin-aarch64-v1",
+			command: result.binary, version: QUALIFIED_CLI_RELEASE.version,
+			contractId: QUALIFIED_CLI_RELEASE.contractId,
 			binarySha256: QUALIFIED_CLI_RELEASE.binarySha256,
 		});
 		for (const file of [root, path.dirname(result.binary), result.binary]) {
@@ -93,6 +93,22 @@ describe("qualified CLI installation", () => {
 		}
 		fs.writeFileSync(result.binary, "tampered");
 		expect(() => resolveCliRuntime()).toThrow(/SHA-256/);
+	});
+
+	it("replaces a previous release selection only after verifying the upgrade", async () => {
+		const previous = realCreateHash("sha256").update("previous release").digest("hex");
+		const selection = path.join(root, "selected.json");
+		fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+		fs.writeFileSync(selection, JSON.stringify(previous), { mode: 0o600 });
+		expect(() => resolveCliRuntime()).toThrow(/not installed/i);
+		const verified = archive;
+		archive = Buffer.from("corrupt download");
+		await expect(ensureCliRuntimeReady()).rejects.toThrow(/SHA-512/);
+		expect(JSON.parse(fs.readFileSync(selection, "utf8"))).toBe(previous);
+
+		archive = verified;
+		await updateCliRuntime();
+		expect(resolveCliRuntime().binarySha256).toBe(QUALIFIED_CLI_RELEASE.binarySha256);
 	});
 
 	it("leaves ambient user binaries and the standalone runtime untouched", async () => {
@@ -137,7 +153,7 @@ describe("qualified CLI installation", () => {
 		expect(() => resolveCliRuntime()).toThrow(/not installed/i);
 		renameMock.mockRestore();
 		fetchMock.mockClear();
-		await expect(updateCliRuntime()).resolves.toMatchObject({ version: "1.5.27", changed: true });
+		await expect(updateCliRuntime()).resolves.toMatchObject({ version: QUALIFIED_CLI_RELEASE.version, changed: true });
 		expect(fetchMock.mock.calls.some(([url]) => url === QUALIFIED_CLI_RELEASE.archiveUrl)).toBe(false);
 	});
 
@@ -158,7 +174,7 @@ describe("qualified CLI installation", () => {
 				}));
 			}
 			return Response.json({
-				version: "1.5.27", url: QUALIFIED_CLI_RELEASE.archiveUrl, sha512: QUALIFIED_CLI_RELEASE.archiveSha512,
+				version: QUALIFIED_CLI_RELEASE.version, url: QUALIFIED_CLI_RELEASE.archiveUrl, sha512: QUALIFIED_CLI_RELEASE.archiveSha512,
 			});
 		});
 		await expect(updateCliRuntime()).rejects.toThrow(/download interrupted/);
@@ -189,13 +205,13 @@ describe("qualified CLI installation", () => {
 
 describe("CLI update eligibility", () => {
 	it("reports an unqualified latest release as pending and installs only the pinned release", async () => {
-		latestVersion = "1.5.28";
+		latestVersion = "1.5.31";
 		await expect(checkCliRuntimeUpdate()).resolves.toEqual({
-			installedVersion: undefined, latestVersion: "1.5.28", approvedVersion: "1.5.27",
-			pendingVersion: "1.5.28", updateAvailable: true, managed: true,
+			installedVersion: undefined, latestVersion: "1.5.31", approvedVersion: QUALIFIED_CLI_RELEASE.version,
+			pendingVersion: "1.5.31", updateAvailable: true, managed: true,
 		});
 		await expect(ensureCliRuntimeReady()).resolves.toEqual({
-			kind: "ready-with-pending-release", runningVersion: "1.5.27", pendingVersion: "1.5.28",
+			kind: "ready-with-pending-release", runningVersion: QUALIFIED_CLI_RELEASE.version, pendingVersion: "1.5.31",
 		});
 		expect(fetchMock.mock.calls.filter(([url]) => url === QUALIFIED_CLI_RELEASE.archiveUrl)).toHaveLength(1);
 		await expect(checkCliRuntimeUpdate()).resolves.toMatchObject({ updateAvailable: false });
@@ -225,7 +241,7 @@ describe("CLI update eligibility", () => {
 	it.each(["notify", "manual"] as const)("bootstraps a missing install in %s mode", async (updateMode) => {
 		mode = updateMode;
 		await expect(ensureCliRuntimeReady()).resolves.toEqual({ kind: "ready" });
-		expect(resolveCliRuntime().version).toBe("1.5.27");
+		expect(resolveCliRuntime().version).toBe(QUALIFIED_CLI_RELEASE.version);
 	});
 
 	it("retains a working qualified install during a metadata outage", async () => {
@@ -247,7 +263,7 @@ describe("CLI update eligibility", () => {
 
 	it("rejects official metadata that conflicts with the pinned release", async () => {
 		fetchMock.mockResolvedValue(Response.json({
-			version: "1.5.27", url: QUALIFIED_CLI_RELEASE.archiveUrl, sha512: "0".repeat(128),
+			version: QUALIFIED_CLI_RELEASE.version, url: QUALIFIED_CLI_RELEASE.archiveUrl, sha512: "0".repeat(128),
 		}));
 		await expect(updateCliRuntime()).rejects.toThrow(/qualified release/);
 		expect(() => resolveCliRuntime()).toThrow(/not installed/i);

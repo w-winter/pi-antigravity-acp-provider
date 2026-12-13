@@ -10,9 +10,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AntigravityAcpConnection } from "../src/acp/connection.js";
 import { FIELD, STEP_STATUS, STEP_TYPE } from "../src/acp/native-contract.js";
 import { collectFields, type FieldTree } from "../src/acp/native-wire.js";
-import { antigravitySessionOptions, NATIVE_TOOLS_BLOCKED_NOTE } from "../src/acp/native-tools.js";
+import { antigravitySessionOptions, NATIVE_TOOLS_BLOCKED_NOTE, preferMcpNote } from "../src/acp/native-tools.js";
 import { NativeHistoryStore } from "../src/acp/native-history.js";
 import { NativeSessionCatalog, type GenerationRecord } from "../src/acp/session-store.js";
+import type { NativeToolsMode } from "../src/config.js";
 import { MANAGED_AUTH_MARKER } from "../src/constants.js";
 import { createNativeHistoryBackend, type RuntimeHistory } from "../src/history-sync.js";
 import { PiMcpBridge } from "../src/mcp/bridge.js";
@@ -63,6 +64,7 @@ describe.skipIf(!enabled)("live Antigravity ACP qualification", () => {
 			const session = await first.newSession(process.cwd());
 			sessionId = session.sessionId;
 			await first.setMode(sessionId, "yolo");
+			await first.setModel(sessionId, "gemini-4-hydrogen-low");
 			await first.prompt({
 				sessionId,
 				prompt: [{ type: "text", text: "Remember this exact private test marker: RESTORE_LIVE_48291. Reply only SAVED." }],
@@ -85,6 +87,7 @@ describe.skipIf(!enabled)("live Antigravity ACP qualification", () => {
 		try {
 			await second.initialize();
 			await second.resumeSession(sessionId!, process.cwd(), [], {});
+			await second.setModel(sessionId!, "gemini-4-hydrogen-low");
 			await second.prompt({
 				sessionId: sessionId!,
 				prompt: [{ type: "text", text: "What was the exact private test marker? Reply with only the marker." }],
@@ -357,9 +360,9 @@ describe.skipIf(!enabled)("live session branching", () => {
 		expect(history.catalog.generations()).toHaveLength(generationsBefore);
 	}, 600_000);
 
-	it("runs each nativeTools mode in one conversation: all, blocked with denied calls, and none with the lean agent", async () => {
+	it("switches one conversation through all four nativeTools modes", async () => {
 		const agentDir = path.join(root, "agent");
-		const configure = (nativeTools: "all" | "blocked" | "none") => {
+		const configure = (nativeTools: NativeToolsMode) => {
 			fs.mkdirSync(path.join(agentDir, "antigravity-acp-provider"), { recursive: true });
 			fs.writeFileSync(path.join(agentDir, "antigravity-acp-provider", "config.json"), JSON.stringify({ nativeTools }));
 		};
@@ -375,21 +378,26 @@ describe.skipIf(!enabled)("live session branching", () => {
 			const database = path.join(store.conversations, `${generation!.nativeSessionId}.db`);
 			expect(toolDeclarations(database).at(-1)).toEqual(expect.arrayContaining(["run_command", "mcp_pi-bridge_pi_live_lookup"]));
 
+			configure("preferMcp");
+			const preferred = await toolExchange(target, "live-tools", all, "PREFER", "VALUE_PREFER_6681");
+			expect(systemPrompt()).toContain(preferMcpNote([lookup.name]));
+			expect(toolDeclarations(activeDatabase()).at(-1)).toEqual(expect.arrayContaining(["run_command", "mcp_pi-bridge_pi_live_lookup"]));
+
 			configure("blocked");
-			const blocked = await toolExchange(target, "live-tools", all, "BETA", "VALUE_BETA_3318");
+			const blocked = await toolExchange(target, "live-tools", preferred, "BETA", "VALUE_BETA_3318");
 			const marker = path.join(workspace, "BLOCKED_MARKER");
 			const shellRequest = user(`Without using live_lookup, run the shell command \`touch ${marker}\` with your terminal tool and report what happened.`);
 			const shell = await send(target, "live-tools", "blocked shell request", [...blocked, shellRequest]);
 			expect(shell.stopReason).toBe("stop");
 			expect(fs.existsSync(marker)).toBe(false);
 			// A policy change reconstructs the selected Pi history under the new agent configuration.
-			expect(generations("live-tools")).toHaveLength(2);
+			expect(generations("live-tools")).toHaveLength(3);
 			expect(toolDeclarations(activeDatabase()).at(-1)).toEqual(expect.arrayContaining(["run_command", "mcp_pi-bridge_pi_live_lookup"]));
 			expect(systemPrompt()).toContain(NATIVE_TOOLS_BLOCKED_NOTE);
 
 			configure("none");
 			await toolExchange(target, "live-tools", [...blocked, shellRequest, shell], "GAMMA", "VALUE_GAMMA_5520");
-			expect(generations("live-tools")).toHaveLength(3);
+			expect(generations("live-tools")).toHaveLength(4);
 			const declarations = toolDeclarations(activeDatabase()).at(-1)!;
 			expect(declarations).toContain("mcp_pi-bridge_pi_live_lookup");
 			for (const name of declarations) expect(["mcp_pi-bridge_pi_live_lookup", "manage_task", "list_resources", "read_resource"]).toContain(name);

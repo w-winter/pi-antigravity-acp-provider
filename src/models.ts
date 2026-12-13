@@ -12,10 +12,9 @@ const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } as const;
 /**
  * Context reported to Pi. The models accept about 1M tokens, but `agy acp` replaces a conversation's
  * history with its own summary once a request would exceed the model's compaction limit, which it records
- * as 512,000 tokens for Gemini 4 models. ACP cannot change that limit and ignores
- * AGY_CLI_AUTO_COMPACT_OVERRIDE. With gemini-4-hydrogen on agy 1.5.27, a 492,075-token request followed by
- * a small one did not compact, a 500,277-token request did not compact, and a request of about 508,000
- * tokens did. Reporting the largest size proven safe lets Pi's compaction run first.
+ * as 512,000 tokens for Gemini 4 Hydrogen on agy 1.5.30, even with AGY_CLI_AUTO_COMPACT_OVERRIDE=840000.
+ * A 506,421-token request stayed intact and the next prompt triggered compaction. Leave room for
+ * estimation error so Pi can compact first.
  */
 const CONTEXT_WINDOW = 492_000;
 type Effort = "low" | "medium" | "high" | "xhigh";

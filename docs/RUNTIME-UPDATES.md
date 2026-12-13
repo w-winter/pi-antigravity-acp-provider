@@ -1,12 +1,12 @@
 # Runtime updates
 
-The provider runs its own copy of Google's `agy` CLI, separate from the npm package and from any `agy` you installed yourself. It runs one `agy` release: the release whose conversation storage, tool controls and compaction limit this version of the provider was tested against. `QUALIFIED_CLI_RELEASE` in `src/acp/cli-runtime.ts` defines it with the release version, platform, archive URL, archive SHA-512, binary SHA-256 and storage contract ID. The current release is 1.5.27 for Apple silicon macOS, the only supported platform.
+The provider runs its own copy of Google's `agy` CLI, separate from the npm package and from any `agy` you installed yourself. It runs one `agy` release: the release whose conversation storage, tool controls and compaction limit this version of the provider was tested against. `QUALIFIED_CLI_RELEASE` in `src/acp/cli-runtime.ts` defines it with the release version, platform, archive URL, archive SHA-512, binary SHA-256 and storage contract ID. The current release is 1.5.30 for Apple silicon macOS, the only supported platform.
 
 ## Installation
 
-When the qualified release is missing, setup or the first prompt installs it. The installer downloads the archive, checks its SHA-512, accepts only the archive's single `antigravity` member, and extracts it into a private file. It then checks the binary's SHA-256 and publishes it as `~/.local/opt/pi-antigravity-acp/versions/<sha256>/agy`, recording the selection in `selected.json` with an atomic rename. A lock serializes concurrent installs, and published versions are kept.
+Setup or the first prompt installs the qualified release if there is no installation or `selected.json` names a different release. The installer downloads the archive, checks its SHA-512, accepts only the archive's single `antigravity` member, and extracts it into a private file. It then checks the binary's SHA-256 and publishes it as `~/.local/opt/pi-antigravity-acp/versions/<sha256>/agy`, recording the selection in `selected.json` with an atomic rename. A lock serializes concurrent installs, and published versions are kept.
 
-Every launch rehashes the selected binary and refuses to start one that does not match. Antigravity processes run with `AGY_CLI_DISABLE_AUTO_UPDATE=1`, so `agy` never replaces itself.
+On first use and whenever the file changes, the provider checks the binary's SHA-256. It rejects malformed selection records and binaries that fail verification. Antigravity processes run with `AGY_CLI_DISABLE_AUTO_UPDATE=1`, so `agy` never replaces itself.
 
 ## Update checks
 

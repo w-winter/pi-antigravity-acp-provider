@@ -41,7 +41,7 @@ describe("canonical CLI setup facade", () => {
 			source: "managed",
 		});
 		expect(inspectRuntimeSetup()).toMatchObject({
-			installed: true, installedVersion: "1.5.27", approvedVersion: "1.5.27",
+			installed: true, installedVersion: QUALIFIED_CLI_RELEASE.version, approvedVersion: QUALIFIED_CLI_RELEASE.version,
 			updateAvailable: false, updateMode: "manual", platform: "darwin-aarch64",
 			launch: { command: binary, source: "managed" },
 		});
@@ -58,7 +58,7 @@ describe("canonical CLI setup facade", () => {
 		fs.writeFileSync(path.join(old, "agy_acp_server.par"), "standalone", { mode: 0o700 });
 
 		expect(() => resolveAntigravityAcpLaunch()).toThrow(/not installed/i);
-		expect(inspectRuntimeSetup()).toMatchObject({ installed: false, approvedVersion: "1.5.27" });
+		expect(inspectRuntimeSetup()).toMatchObject({ installed: false, approvedVersion: QUALIFIED_CLI_RELEASE.version });
 		expect(activeNativeContract()).toMatchObject({ kind: "unqualified", reason: expect.stringMatching(/not installed/i) });
 		expect(fs.readFileSync(ambient, "utf8")).toBe("ambient executable");
 	});

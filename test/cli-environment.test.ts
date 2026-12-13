@@ -86,7 +86,7 @@ it.each([["none", true, true], ["blocked", false, true], ["preferMcp", false, fa
 	},
 );
 
-it("denies every built-in tool Antigravity 1.5.27 declares and lets MCP tools through", () => {
+it("denies Antigravity's built-in tools and lets MCP tools through", () => {
 	const { home, root } = privateHome("blocked");
 	try {
 		const [group] = Object.values(home.hooks!);

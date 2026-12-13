@@ -23,12 +23,12 @@ interface QualifiedCliRelease {
 }
 
 export const QUALIFIED_CLI_RELEASE: QualifiedCliRelease = Object.freeze({
-	version: "1.5.27",
+	version: "1.5.30",
 	platform: "darwin-aarch64",
-	binarySha256: "55432efe2bd326182fcdba1d7492a31e2e5b10ce8282beee6e3951e25131ffd3",
-	archiveUrl: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.27-6126849739325440/darwin-arm/cli_mac_arm64.tar.gz",
-	archiveSha512: "3a6b3b50c27d2977439518818bfedb18f76df7248be7b0a9fe8cfdc2fd70e1fdd761be1fff08ef58311f9b90484ae80cf169d00a4925ecbdd8307875423b1ff2",
-	contractId: "agy-cli-1.5.27-darwin-aarch64-v1",
+	binarySha256: "7cd27f5a70f4ac8987f71f63bd46cea9be4eb02eb7782495dce665c7b37adc11",
+	archiveUrl: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-6546581994995712/darwin-arm/cli_mac_arm64.tar.gz",
+	archiveSha512: "e6fcb2c45c73fb3865dd7e15c41a42d93c2d20133dd99899f74e369f9e2580a40cd42b231c047948e2d41aef7400808a6a64b65002a321a5ae330f6c64c039c6",
+	contractId: "agy-cli-1.5.30-darwin-aarch64-v1",
 });
 
 const LATEST_URL = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json";
@@ -43,6 +43,8 @@ interface InstalledCliRuntime {
 	contractId: string;
 	binarySha256: string;
 }
+
+const SELECTED_SHA256 = z.string().regex(/^[a-f0-9]{64}$/u);
 
 /** One release entry of Google's `agy` updater manifest. */
 const OFFICIAL_RELEASE = z.object({
@@ -153,8 +155,9 @@ function installedRuntime(): InstalledCliRuntime | undefined {
 		if (!stat.isFile() || stat.size > 1024 || (stat.mode & 0o077) !== 0) {
 			throw new Error("Selection record is not a private regular file");
 		}
-		const selected: unknown = JSON.parse(fs.readFileSync(selection, "utf8"));
-		if (selected !== QUALIFIED_CLI_RELEASE.binarySha256) throw new Error("Selected CLI binary is not qualified");
+		const selected = SELECTED_SHA256.parse(JSON.parse(fs.readFileSync(selection, "utf8")));
+		// After a provider upgrade the selection still names the previous release until installation succeeds.
+		if (selected !== QUALIFIED_CLI_RELEASE.binarySha256) return undefined;
 		verifyBinary(binaryPath());
 		return {
 			command: binaryPath(),
