@@ -170,7 +170,11 @@ describe("MCP schema projection", () => {
 			await client.connect(transport as Parameters<typeof client.connect>[0]);
 			const catalog = await client.listTools();
 			expect(catalog.tools[0]?.inputSchema.properties?.provider).toMatchObject({ anyOf: [{ const: "antigravity-acp" }, { const: "other" }] });
-			expect((await client.callTool({ name: "pi_route", arguments: { provider: "invalid" } })).isError).toBe(true);
+			const invalid = await client.callTool({ name: "pi_route", arguments: { provider: "invalid" } });
+			expect(invalid.isError).toBe(true);
+			expect(invalid.content).toMatchObject([{
+				type: "text", text: expect.stringContaining('provider?: "antigravity-acp"|"other"'),
+			}]);
 			expect(onCall).not.toHaveBeenCalled();
 			expect((await client.callTool({ name: "pi_route", arguments: { provider: "antigravity-acp" } })).isError).toBeFalsy();
 			expect(onCall).toHaveBeenCalledOnce();

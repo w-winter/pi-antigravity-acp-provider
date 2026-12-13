@@ -20,6 +20,8 @@ const BODY_LIMIT = 1024 * 1024;
 /** MCP server name Antigravity sees; its model-facing tool names are `mcp_<server>_<tool>`. */
 export const PI_MCP_SERVER_NAME = "pi-bridge";
 const DEFAULT_PROGRESS_KEEPALIVE_MS = 15_000;
+const MAX_VALIDATION_ERRORS = 6;
+const MAX_EXPECTED_SCHEMA_CHARS = 1_500;
 
 interface BridgeTool {
 	mcpName: string;
@@ -155,7 +157,7 @@ export class PiMcpBridge {
 			const args = call.params.arguments ?? {};
 			try {
 				if (!Value.Check(tool.originalSchema, args)) {
-					return toolError("Arguments failed the original Pi tool schema");
+					return toolError(formatSchemaValidationError(tool, args));
 				}
 			} catch {
 				return toolError("The original Pi tool schema could not validate these arguments");
@@ -262,6 +264,51 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
 function validBearerToken(header: string | undefined, expected: Buffer): boolean {
 	const actual = Buffer.from(header ?? "");
 	return actual.byteLength === expected.byteLength && timingSafeEqual(actual, expected);
+}
+
+function formatSchemaValidationError(tool: BridgeTool, args: PiToolInvocation["arguments"]): string {
+	const issues = new Set<string>();
+	for (const error of Value.Errors(tool.originalSchema, args)) {
+		issues.add(`${error.instancePath || "/"}: ${error.message}`);
+		if (issues.size === MAX_VALIDATION_ERRORS) break;
+	}
+	let expected = formatCompactSchema(tool.inputSchema);
+	if (expected.length > MAX_EXPECTED_SCHEMA_CHARS) {
+		expected = `${expected.slice(0, MAX_EXPECTED_SCHEMA_CHARS - 3)}...`;
+	}
+	return `Invalid arguments for ${tool.mcpName}: ${[...issues].join("; ")}. Expected arguments: ${expected}`;
+}
+
+/** Shape keywords retained by projectToolSchema. Descriptions and defaults stay out of error messages. */
+interface ArgumentSchema {
+	type?: string | string[];
+	const?: string | number | boolean | null;
+	enum?: (string | number | boolean | null)[];
+	anyOf?: ArgumentSchema[];
+	oneOf?: ArgumentSchema[];
+	allOf?: ArgumentSchema[];
+	items?: ArgumentSchema;
+	properties?: Record<string, ArgumentSchema>;
+	required?: string[];
+}
+
+function formatCompactSchema(schema: ArgumentSchema): string {
+	if (schema.const !== undefined) return JSON.stringify(schema.const);
+	if (schema.enum) return schema.enum.map((value) => JSON.stringify(value)).join("|");
+	const union = schema.anyOf ?? schema.oneOf;
+	if (union) return union.map(formatCompactSchema).join("|");
+	if (schema.allOf) return schema.allOf.map(formatCompactSchema).join("&");
+	if (schema.type === "array") {
+		const item = schema.items ? formatCompactSchema(schema.items) : "unknown";
+		return item.includes("|") || item.includes("&") ? `(${item})[]` : `${item}[]`;
+	}
+	if (schema.type === "object" && schema.properties) {
+		const required = new Set(schema.required);
+		const fields = Object.entries(schema.properties).map(([name, field]) =>
+			`${name}${required.has(name) ? "" : "?"}: ${formatCompactSchema(field)}`);
+		return `{${fields.join(", ")}}`;
+	}
+	return Array.isArray(schema.type) ? schema.type.join("|") : schema.type ?? "unknown";
 }
 
 function toolError(text: string): CallToolResult {

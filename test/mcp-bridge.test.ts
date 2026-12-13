@@ -36,6 +36,9 @@ describe("PiMcpBridge", () => {
 			expect(await client.listTools()).toEqual(catalog);
 			const invalid = await client.callTool({ name: "pi_echo", arguments: { text: 7 } });
 			expect(invalid.isError).toBe(true);
+			expect(invalid.content).toMatchObject([{
+				type: "text", text: expect.stringMatching(/pi_echo.*\/text:.*string.*Expected arguments: \{text: string\}/u),
+			}]);
 			expect(onCall).not.toHaveBeenCalled();
 			const valid = await client.callTool({ name: "pi_echo", arguments: { text: "hello" } });
 			expect(valid.content).toEqual([{ type: "text", text: "hello" }]);

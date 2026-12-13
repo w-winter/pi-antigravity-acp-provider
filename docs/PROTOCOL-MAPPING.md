@@ -312,7 +312,7 @@ Projection rules:
 3. Preserve supported `additionalProperties` constraints. Keep empty/typeless nested schemas as supplied; never infer a contradictory type or silently widen a constrained schema.
 4. Reject executable/custom validators, proxies, accessors, unsafe property names, malformed keyword values and cycles. Bound schema depth to 16, traversal work to 100,000 visits/keys/elements, and projected JSON to 64 KiB per tool. Drop non-scalar annotation defaults without traversing them.
 5. Omit rejected tools from MCP `tools/list`, record tool name plus a stable reason in diagnostics, and warn once in UI. Never let one marketplace schema fail the whole Antigravity session.
-6. Validate MCP call arguments again against the original Pi schema before emitting the Pi tool call; the projected model schema is not the authorization boundary.
+6. Validate MCP arguments against the original Pi schema before sending a tool call to Pi. On failure, return the tool name, validation errors with field paths and a compact description of the expected arguments to the model.
 7. Synthetic MCP tests exercise advertised schemas, original argument validation and rejection of hostile schemas. Compatibility of every projected keyword with live Google inference is not implied by these tests.
 
 ## 11. Compatibility rules
