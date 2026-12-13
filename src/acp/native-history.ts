@@ -12,6 +12,7 @@ import { AntigravityAcpError, errorMessage } from "./errors.js";
 import {
 	FIELD,
 	NATIVE_SCHEMA,
+	needsResultAttachment,
 	ROOT_TRAJECTORY_TYPE,
 	STEP_SOURCE,
 	STEP_STATUS,
@@ -534,17 +535,20 @@ function encodeBody(record: ImportRecord): StepBody {
 			return { type: STEP_TYPE.plannerResponse, field: FIELD.step.plannerResponse, body: writer.finish(), error: undefined };
 		}
 		case "result": {
+			const attach = needsResultAttachment(record.text, record.failed);
+			const text = attach ? "The complete tool output is attached as text/plain." : record.text;
 			const writer = new ProtoWriter()
 				.string(FIELD.mcpTool.serverName, PI_MCP_SERVER_NAME)
 				.bytes(FIELD.mcpTool.toolCall, encodeCall(record.call, "bridge"))
-				.string(FIELD.mcpTool.resultString, record.text);
+				.string(FIELD.mcpTool.resultString, text);
+			if (attach) writer.bytes(FIELD.mcpTool.media, encodeMedia("text/plain", record.text, "utf8"));
 			writeMedia(writer, FIELD.mcpTool.media, record.images);
 			const error = record.failed
 				? new ProtoWriter()
-					.string(FIELD.errorDetails.userErrorMessage, record.text)
-					.string(FIELD.errorDetails.shortError, record.text)
-					.string(FIELD.errorDetails.fullError, record.text)
-					.string(FIELD.errorDetails.modelErrorMessage, record.text)
+					.string(FIELD.errorDetails.userErrorMessage, text)
+					.string(FIELD.errorDetails.shortError, text)
+					.string(FIELD.errorDetails.fullError, text)
+					.string(FIELD.errorDetails.modelErrorMessage, text)
 					.finish()
 				: undefined;
 			return { type: STEP_TYPE.mcpTool, field: FIELD.step.mcpTool, body: writer.finish(), error };
@@ -569,11 +573,16 @@ function encodeCall(call: ImportCall, named: "model" | "bridge"): Buffer {
 /** Writes each image as one `Media` entry of `field`, in order. */
 function writeMedia(writer: ProtoWriter, field: number, images: readonly ImportImage[]): void {
 	for (const image of images) {
-		writer.bytes(field, new ProtoWriter()
-			.string(FIELD.media.mimeType, image.mimeType)
-			.bytes(FIELD.media.inlineData, Buffer.from(image.data, "base64"))
-			.finish());
+		writer.bytes(field, encodeMedia(image.mimeType, image.data, "base64"));
 	}
+}
+
+function encodeMedia(mimeType: string, data: string, encoding: "utf8" | "base64"): Buffer {
+	const bytes = Buffer.from(data, encoding);
+	return new ProtoWriter()
+		.string(FIELD.media.mimeType, mimeType)
+		.bytes(FIELD.media.inlineData, bytes)
+		.finish();
 }
 
 /** Replaces configuration fields while retaining every other trajectory-metadata field. */

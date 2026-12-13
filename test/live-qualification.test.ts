@@ -1,4 +1,5 @@
 import type { AssistantMessage, Context, Model, Tool, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -448,14 +449,44 @@ describe.skipIf(!enabled)("live session branching", () => {
 		});
 	}
 
+	const assistant = (content: AssistantMessage["content"], provider: string, stopReason: AssistantMessage["stopReason"]): AssistantMessage => ({
+		role: "assistant", content, api: provider === "antigravity-acp" ? "antigravity-acp" : "anthropic-messages", provider, model: provider === "antigravity-acp" ? liveModel.id : "claude-test",
+		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+		stopReason, timestamp: Date.now(),
+	});
+
+	it("retains oversized imported tool output through a follow-up and a fork", async () => {
+		const target = runtime();
+		register(target, "large-parent");
+		const markers = { first: randomUUID(), second: randomUUID(), third: randomUUID() };
+		const output = "Synthetic lookup data.\n".repeat(3_000) + JSON.stringify(markers);
+		const selected: Context["messages"] = [
+			user("Look up the marker list."),
+			assistant([{ type: "toolCall", id: "large-call", name: lookup.name, arguments: { key: "markers" } }], "anthropic", "toolUse"),
+			{ role: "toolResult", toolCallId: "large-call", toolName: lookup.name, content: [{ type: "text", text: output }], isError: false, timestamp: Date.now() },
+			user("Without calling tools, reply only with the first UUID from the end of the lookup output."),
+		];
+		const first = await send(target, "large-parent", "import large result", selected);
+		expect(first.stopReason).toBe("stop");
+		expect(text(first)).toContain(markers.first);
+		expect(text(first)).not.toContain(markers.second);
+		expect(text(first)).not.toContain(markers.third);
+		const shared = [...selected, first];
+		const second = await send(target, "large-parent", "follow-up", [...shared, user("Without calling tools, reply only with the second UUID.")]);
+		expect(second.stopReason).toBe("stop");
+		expect(text(second)).toContain(markers.second);
+		expect(generations("large-parent")).toHaveLength(1);
+
+		register(target, "large-child", "large-parent");
+		const third = await send(target, "large-child", "fork before follow-up", [...shared, user("Without calling tools, reply only with the third UUID.")]);
+		expect(third.stopReason).toBe("stop");
+		expect(text(third)).toContain(markers.third);
+		expect(generations("large-child")[0]?.source?.receiptCount).toBe(shared.length);
+	}, 600_000);
+
 	it("imports compacted, foreign, image and interrupted parallel history that the backend accepts", async () => {
 		const target = runtime();
 		register(target, "live-import");
-		const assistant = (content: AssistantMessage["content"], provider: string, stopReason: AssistantMessage["stopReason"]): AssistantMessage => ({
-			role: "assistant", content, api: provider === "antigravity-acp" ? "antigravity-acp" : "anthropic-messages", provider, model: provider === "antigravity-acp" ? liveModel.id : "claude-test",
-			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-			stopReason, timestamp: Date.now(),
-		});
 		const selected: Context["messages"] = [
 			user("The conversation history before this point was compacted into the following summary:\n\n<summary>\nThe project codename is COMPACTHERON12.\n</summary>"),
 			assistant([{ type: "thinking", thinking: "The user prefers the word FOREIGNTHOUGHT5." }, { type: "text", text: "Noted. My marker is FOREIGNTEXT88." }], "anthropic", "stop"),

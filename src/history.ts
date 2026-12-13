@@ -10,7 +10,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import { createHash } from "node:crypto";
 
-import { MISSING_RESULT_TEXT } from "./acp/native-contract.js";
+import { MISSING_RESULT_TEXT, needsResultAttachment } from "./acp/native-contract.js";
 import type { ImportCall, ImportImage, ImportRecord } from "./acp/native-history.js";
 import { PERMISSION_TOOL_NAME } from "./constants.js";
 import { mcpToolName } from "./mcp/bridge.js";
@@ -109,6 +109,8 @@ function claimValue(message: ConversationMessage): ClaimValue {
 				toolName: message.toolName,
 				content: message.content.map(contentClaim),
 				isError: message.isError,
+				// Rebuild from before an oversized result if a previous import stored its text inline.
+				textAttachment: needsResultAttachment(resultText(message), message.isError) ? true : undefined,
 			};
 	}
 }

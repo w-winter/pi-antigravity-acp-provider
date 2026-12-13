@@ -11,6 +11,7 @@ This file lists notable changes to this fork, newest first. The fork has no vers
 
 ### Fixed
 
+- Antigravity cut off imported tool output after 48 KiB, even when Pi had recorded the full result. The provider now attaches oversized output as `text/plain` to the original tool result. On the next prompt, sessions with oversized results rebuild from a matching point before the first affected result.
 - A previous release's selection record could block an upgrade as if the installation were corrupt. The installer now verifies the new binary before changing the selection.
 - An oversized partial ACP message after a complete one could go undetected until more data arrived. The provider now reports it immediately.
 - Adapted [Zac Bemis's diagnostics for invalid tool arguments](https://github.com/zacbemis/pi-antigravity-acp-provider/pull/168). When a model sends invalid arguments, the bridge tells it which fields failed validation and what arguments the tool expects.

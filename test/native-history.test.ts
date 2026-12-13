@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import protobuf from "protobufjs";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { FIELD, STEP_TYPE } from "../src/acp/native-contract.js";
+import { FIELD, STEP_STATUS, STEP_TYPE } from "../src/acp/native-contract.js";
 import { NativeHistoryStore, type ImportRecord } from "../src/acp/native-history.js";
 import { NativeWriterClaims } from "../src/acp/native-lease.js";
 import { collectFields, ProtoWriter, rewriteFields, type FieldTree } from "../src/acp/native-wire.js";
@@ -104,6 +104,28 @@ describe("native history store", () => {
 		expect(text(steps[2]!.step_payload, [FIELD.step.metadata, FIELD.stepMetadata.sourceTrajectoryStepInfo, FIELD.sourceTrajectoryStepInfo.trajectoryId])).toEqual([id]);
 		expect(text(metadataBlob, [FIELD.trajectoryMetadata.workspaceUris])).toEqual(["file:///work/"]);
 		expect(native.counts(id)).toEqual({ steps: 3, generators: 0, executors: 0 });
+	});
+
+	it.each([false, true])("preserves UTF-8 output past agy's inline limit with the original call and image (failed: %s)", async (failed) => {
+		const native = store();
+		const id = randomUUID();
+		const limit = 48 * 1024 - (failed ? Buffer.byteLength("Encountered error in step execution: ") : 0);
+		const fits = "x".repeat(limit - 1) + "y";
+		const over = "x".repeat(limit - 1) + "π";
+		const other = { ...call, id: "call-2" };
+		await native.materialize({ destinationId: id, cwd: "/work", prefix: undefined, records: [
+			userRecord("read both"),
+			{ kind: "assistant", text: "", calls: [call, other], failed: false },
+			{ kind: "result", call, text: fits, images: [], failed },
+			{ kind: "result", call: other, text: over, images: [{ mimeType: "image/png", data: "aGVsbG8=" }], failed },
+		] });
+		const { steps } = rows(native, id);
+		const output = steps[3]!.step_payload;
+		expect(text(steps[2]!.step_payload, [FIELD.step.mcpTool, FIELD.mcpTool.resultString])).toEqual([fits]);
+		expect(text(output, [FIELD.step.mcpTool, FIELD.mcpTool.toolCall, FIELD.chatToolCall.id])).toEqual([other.id]);
+		expect(text(output, [FIELD.step.mcpTool, FIELD.mcpTool.media, FIELD.media.mimeType])).toEqual(["text/plain", "image/png"]);
+		expect(text(output, [FIELD.step.mcpTool, FIELD.mcpTool.media, FIELD.media.inlineData])).toEqual([over, "hello"]);
+		expect(steps[3]!.status).toBe(failed ? STEP_STATUS.error : STEP_STATUS.done);
 	});
 
 	it("copies a verified prefix under a new identity, leaves the source unchanged and excludes its later records", async () => {

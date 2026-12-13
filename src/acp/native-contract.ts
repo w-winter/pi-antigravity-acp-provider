@@ -52,6 +52,14 @@ export const FIELD = {
 	trajectoryMetadata: { agentScript: 4, rootConversationId: 6, workspaceUris: 7, staticConfig: 10 },
 } as const;
 
+// agy 1.5.30 clips inline MCP results at 48 KiB, including the prefix it adds to failures.
+const INLINE_RESULT_BYTES = 48 * 1024;
+const ERROR_PREFIX_BYTES = Buffer.byteLength("Encountered error in step execution: ");
+
+export function needsResultAttachment(text: string, failed: boolean): boolean {
+	return Buffer.byteLength(text) + (failed ? ERROR_PREFIX_BYTES : 0) > INLINE_RESULT_BYTES;
+}
+
 /** Error text for a historical call whose result is absent from the selected Pi history. */
 export const MISSING_RESULT_TEXT =
 	"No result is present in the selected Pi history; this historical call was not executed during reconstruction.";
