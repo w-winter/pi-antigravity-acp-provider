@@ -2,6 +2,12 @@
 
 This file lists notable changes to this fork, newest first. The fork has no version numbers of its own, so changes are grouped by the date they landed on main. It started from upstream 0.1.21 ([`4e827f6`](https://github.com/zacbemis/pi-antigravity-acp-provider/commit/4e827f6)). Upstream's [release notes](docs/releases/) cover earlier history. Each entry says what was wrong or missing, then what the provider does now.
 
+## 2026-12-16
+
+### Changed
+
+- Compact tool activity added a thinking line for every Pi tool call, which Pi already shows. Every line ended in `in_progress`. Compact mode now adds a line only when one of Antigravity's built-in tools starts, or when Antigravity rejects a Pi tool call before it reaches Pi, and leaves out the `in_progress` status.
+
 ## 2026-12-14
 
 ### Changed

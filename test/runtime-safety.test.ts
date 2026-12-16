@@ -1158,7 +1158,7 @@ describe("bridged update cleanliness and generated skill cleanup", () => {
 			.join("\n");
 		expect(compactThinking).toContain("Reasoning");
 		expect(compactThinking).toContain("[Antigravity plan]");
-		expect(compactThinking).toContain("[Antigravity tool: pi_echo — in_progress]");
+		expect(compactThinking).toContain("[Antigravity tool: pi_echo]");
 		expect(compactThinking).not.toContain("[Antigravity tool update:");
 
 		runtime.setToolActivityMode("off");

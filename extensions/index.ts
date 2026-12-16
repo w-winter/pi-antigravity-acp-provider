@@ -235,7 +235,7 @@ export function registerAntigravityAcp(
 				let requested = command.slice("tool-activity".length).trim().toLowerCase();
 				if (!requested) {
 					const choices = [
-						"compact — show one line when an Antigravity tool starts (default)",
+						"compact — show one line when an Antigravity built-in tool starts (default)",
 						"off — hide Antigravity tool activity in thinking blocks",
 						"full — show all Antigravity tool calls, updates, and output details",
 					];

@@ -106,7 +106,7 @@ describe("PiEventWriter", () => {
 });
 
 describe("mapSessionUpdate tool activity", () => {
-	it("normalizes multiline tool_call titles into single-line compactText and marks updates", async () => {
+	it("keeps built-in tool calls in compact text, without the in_progress status, and leaves Pi's own calls to Pi", async () => {
 		const { mapSessionUpdate } = await import("../src/acp/events.js");
 		const start = mapSessionUpdate({
 			sessionId: "s1",
@@ -121,11 +121,27 @@ describe("mapSessionUpdate tool activity", () => {
 		expect(start).toEqual([
 			{
 				type: "tool",
-				isUpdate: false,
 				text: "\n[Antigravity tool: Run\n  npm\ttest — in_progress]\n",
-				compactText: "\n[Antigravity tool: Run npm test — in_progress]\n",
+				compactText: "\n[Antigravity tool: Run npm test]\n",
 			},
 		]);
+
+		// agy 1.5.30 adds the declared tool name, which ACP's types do not include.
+		const bridged = {
+			sessionUpdate: "tool_call",
+			toolCallId: "tc-2",
+			title: "Run mcp_pi-bridge_pi_bash",
+			name: "mcp_pi-bridge_pi_bash",
+			kind: "other",
+			status: "in_progress",
+		} as const;
+		expect(mapSessionUpdate({ sessionId: "s1", update: bridged })).toEqual([
+			{ type: "tool", text: "\n[Antigravity tool: Run mcp_pi-bridge_pi_bash — in_progress]\n", compactText: null },
+		]);
+		const rejected = { ...bridged, status: "failed" } as const;
+		expect(mapSessionUpdate({ sessionId: "s1", update: rejected })[0]).toMatchObject({
+			compactText: "\n[Antigravity tool: Run mcp_pi-bridge_pi_bash — failed]\n",
+		});
 
 		const update = mapSessionUpdate({
 			sessionId: "s1",
@@ -136,13 +152,6 @@ describe("mapSessionUpdate tool activity", () => {
 				content: [{ type: "content", content: { type: "text", text: "huge output" } }],
 			},
 		});
-		expect(update[0]).toMatchObject({
-			type: "tool",
-			isUpdate: true,
-		});
-		if (update[0]?.type === "tool") {
-			expect(update[0].text).toContain("huge output");
-			expect(update[0].compactText).toBe("\n[Antigravity tool update: tc-1 — completed]\n");
-		}
+		expect(update).toEqual([{ type: "tool", text: expect.stringContaining("huge output"), compactText: null }]);
 	});
 });

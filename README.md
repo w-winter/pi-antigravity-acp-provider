@@ -142,7 +142,7 @@ Settings live in `$PI_CODING_AGENT_DIR/antigravity-acp-provider/config.json`, wh
 |---|---|---|
 | `permissions` | `default`, `auto_edit`, `yolo` | `yolo` |
 | `runtimeUpdates` | `automatic`, `notify`, `manual`; see [Runtime updates](docs/RUNTIME-UPDATES.md) | `automatic` |
-| `toolActivity` | `off`, `compact` (one line per Antigravity tool call), `full` (every update and its details) | `compact` |
+| `toolActivity` | `off`, `compact` (one line when an Antigravity built-in tool starts, or when Antigravity rejects a Pi tool call), `full` (every update and its details) | `compact` |
 | `nativeTools` | `all`, `preferMcp`, `blocked`, `none` (not advised); see below | `preferMcp` |
 
 Records of the Antigravity conversations each Pi session uses are saved beside the config in `native-sessions.json`, with receipts in `native-history/` and a log of history operations in `history-events.jsonl`.

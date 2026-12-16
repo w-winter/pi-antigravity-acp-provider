@@ -843,7 +843,7 @@ export class AntigravityRuntime {
 			else if (activity.type === "tool") {
 				if (this.toolActivityMode === "full") {
 					binding.writer.thinking(activity.text);
-				} else if (this.toolActivityMode === "compact" && !activity.isUpdate) {
+				} else if (this.toolActivityMode === "compact" && activity.compactText !== null) {
 					binding.writer.thinking(activity.compactText);
 				}
 			} else if (activity.type === "usage") {

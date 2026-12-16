@@ -1,9 +1,16 @@
 import type { SessionNotification } from "@agentclientprotocol/sdk/unstable";
+import { z } from "zod";
+
+import { PI_MCP_SERVER_NAME } from "../mcp/bridge.js";
+
+/** agy names the declared tool in a `tool_call`, beyond ACP's fields; Pi's own tools arrive through the bridge. */
+const BRIDGED_CALL = z.object({ name: z.string().startsWith(`mcp_${PI_MCP_SERVER_NAME}_`) });
 
 export type AcpActivity =
 	| { type: "text"; delta: string }
 	| { type: "thought"; delta: string }
-	| { type: "tool"; text: string; compactText: string; isUpdate: boolean }
+	/** `compactText` is null where compact mode shows nothing: updates, and Pi tool calls that start normally. */
+	| { type: "tool"; text: string; compactText: string | null }
 	| { type: "plan"; text: string }
 	| { type: "usage"; used: number }
 	| { type: "unknown"; updateType: string };
@@ -23,26 +30,22 @@ export function mapSessionUpdate(notification: SessionNotification): AcpActivity
 			const status = update.status ? ` — ${update.status}` : "";
 			const title = clean(update.title);
 			const singleLineTitle = title.replace(/\s+/gu, " ").trim() || "tool";
-			return [
-				{
-					type: "tool",
-					isUpdate: false,
-					text: `\n[Antigravity tool: ${title}${status}]\n`,
-					compactText: `\n[Antigravity tool: ${singleLineTitle}${status}]\n`,
-				},
-			];
+			const started = update.status === "in_progress";
+			// Pi displays its own tool calls; one that agy marks failed at the start never reached Pi.
+			const compactText = started && BRIDGED_CALL.safeParse(update).success
+				? null
+				: `\n[Antigravity tool: ${singleLineTitle}${started ? "" : status}]\n`;
+			return [{ type: "tool", text: `\n[Antigravity tool: ${title}${status}]\n`, compactText }];
 		}
 		case "tool_call_update": {
 			const label = update.title ? clean(update.title) : clean(update.toolCallId);
 			const status = update.status ? ` — ${update.status}` : "";
 			const details = toolContentText(update.content);
-			const singleLineLabel = label.replace(/\s+/gu, " ").trim() || "tool";
 			return [
 				{
 					type: "tool",
-					isUpdate: true,
 					text: `\n[Antigravity tool update: ${label}${status}]${details ? `\n${details}\n` : "\n"}`,
-					compactText: `\n[Antigravity tool update: ${singleLineLabel}${status}]\n`,
+					compactText: null,
 				},
 			];
 		}
