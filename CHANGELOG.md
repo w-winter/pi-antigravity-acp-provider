@@ -7,6 +7,7 @@ This file lists notable changes to this fork, newest first. The fork has no vers
 ### Changed
 
 - Compact tool activity added a thinking line for every Pi tool call, which Pi already shows. Every line ended in `in_progress`. Compact mode now adds a line only when one of Antigravity's built-in tools starts, or when Antigravity rejects a Pi tool call before it reaches Pi, and leaves out the `in_progress` status.
+- Pi showed a notice after every rebuild that imported Antigravity replies, which includes most `/tree` moves, forks and compactions. The notice now appears only when a conversation matching the selected history could not be copied, so the provider imported those messages from Pi instead. `history-events.jsonl` still records every rebuild.
 
 ## 2026-12-14
 

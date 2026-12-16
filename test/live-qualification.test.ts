@@ -520,7 +520,6 @@ describe.skipIf(!enabled)("live session branching", () => {
 		} finally {
 			db.close();
 		}
-		expect(notices.some((notice) => notice.includes("native-only details"))).toBe(true);
 	}, 600_000);
 
 	function user(content: UserMessage["content"]): UserMessage {

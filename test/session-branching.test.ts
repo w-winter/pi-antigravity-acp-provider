@@ -7,6 +7,7 @@ import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AntigravityAcpConnection } from "../src/acp/connection.js";
+import { AntigravityAcpError } from "../src/acp/errors.js";
 import type { PiSessionRegistration } from "../src/history-sync.js";
 import { AntigravityRuntime, PERMISSION_RESULT_KIND, PERMISSION_TOOL_NAME } from "../src/runtime.js";
 import type { PiEventWriter } from "../src/stream/pi-events.js";
@@ -169,14 +170,22 @@ describe("session branching", () => {
 		expect((await second.runtime.snapshot()).processes[0]).toMatchObject({ sessionId: generation?.nativeSessionId, restored: true });
 	});
 
-	it("reports which Antigravity details an imported history could not carry", async () => {
+	it("notifies only when a conversation matching the selected history cannot be copied", async () => {
 		const { runtime, history } = setup();
 		const notify = vi.fn();
 		register(runtime, { piSessionId: "notice", notify });
 		const first = await turn(runtime, [user("a")], "notice");
-		await turn(runtime, [user("edited"), first, user("next", 2)], "notice");
+		await turn(runtime, [user("a"), first, user("b", 2)], "notice");
+		// An edit leaves no matching conversation, so importing everything is expected.
+		await turn(runtime, [user("edited"), first, user("c", 2)], "notice");
+		expect(history.native.materialized).toHaveLength(1);
+		expect(notify).not.toHaveBeenCalled();
+
+		vi.spyOn(history.native, "inspectSource").mockRejectedValueOnce(new AntigravityAcpError("history_unavailable", "source removed"));
+		await turn(runtime, [user("a"), first, user("d", 2)], "notice");
+		expect(history.native.materialized.at(-1)).toMatchObject({ prefix: undefined });
 		expect(notify).toHaveBeenCalledTimes(1);
-		expect(notify.mock.calls[0]?.[0]).toMatch(/0 messages kept their native records and 2 were imported.*native-only details/su);
+		expect(notify.mock.calls[0]?.[0]).toMatch(/first 2 selected messages could not be copied, so 2 messages were imported/u);
 		expect((await runtime.snapshot()).historyEvents).toMatchObject({ latest: { stage: "materialized", level: "info" }, writeError: null });
 		expect(fs.readFileSync(path.join(history.root, "history-events.jsonl"), "utf8")).toContain("\"stage\":\"materialized\"");
 	});

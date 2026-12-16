@@ -27,7 +27,6 @@ import {
 } from "./acp/session-store.js";
 import { activeNativeContract } from "./acp/setup.js";
 import {
-	countReplies,
 	EMPTY_HISTORY_DIGEST,
 	extendDigest,
 	HistoryClaims,
@@ -35,7 +34,6 @@ import {
 	messageClaim,
 	type ConversationMessage,
 } from "./history.js";
-import { PROVIDER_ID } from "./models.js";
 import { PERMISSION_TOOL_NAME } from "./constants.js";
 
 /** Native storage operations the runtime needs; tests substitute a double that writes no databases. */
@@ -215,6 +213,8 @@ export class HistorySync {
 		const contractId = identity.contractId;
 		const chosen = await this.copyableSource(candidates);
 		const copied = chosen?.receipt.count ?? 0;
+		// Candidates are sorted longest first; a shorter copy means a matching conversation could not be copied.
+		const matched = candidates[0]?.receipt.count ?? 0;
 		const remainder = prior.slice(copied);
 		const records = importRecords(remainder);
 		const destinationId = randomUUID();
@@ -230,7 +230,6 @@ export class HistorySync {
 			measured: chosen ? chosen.receipt.measured : null,
 			at: Date.now(),
 		};
-		const replies = countReplies(remainder, PROVIDER_ID);
 		return {
 			kind: "materialize",
 			record: {
@@ -249,9 +248,8 @@ export class HistorySync {
 				prefix: chosen ? { sourceId: chosen.record.nativeSessionId, boundary } : undefined,
 				records,
 			},
-			diagnostic: input.persistent && replies > 0
-				? `Rebuilt Antigravity history from Pi's selected history: ${copied} messages kept their native records and ${remainder.length} were imported. ` +
-					`${replies} imported Antigravity ${replies === 1 ? "reply keeps" : "replies keep"} the text, tool calls and results Pi recorded; native-only details such as thoughts and Antigravity's own tool steps were not carried.`
+			diagnostic: copied < matched
+				? `Antigravity's records for the first ${matched} selected messages could not be copied, so ${remainder.length} messages were imported from Pi's history instead, without Antigravity's thoughts or built-in tool steps.`
 				: undefined,
 		};
 	}

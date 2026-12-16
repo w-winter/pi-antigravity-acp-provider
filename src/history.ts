@@ -226,8 +226,3 @@ function resultText(message: ToolResultMessage): string {
 function images(content: readonly (TextContent | ImageContent)[]): ImportImage[] {
 	return content.flatMap((block) => block.type === "image" ? [{ mimeType: block.mimeType, data: block.data }] : []);
 }
-
-/** Imported replies Antigravity produced; their native-only details, such as native tool steps, are not carried. */
-export function countReplies(messages: readonly ConversationMessage[], provider: string): number {
-	return messages.filter((message) => message.role === "assistant" && message.provider === provider).length;
-}
