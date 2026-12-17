@@ -2,7 +2,7 @@
 
 A [Pi](https://github.com/earendil-works/pi) provider for **Google Antigravity** through `agy acp`, the ACP mode of Google's official `agy` CLI. You keep Pi's terminal, tools and session tree while Antigravity's Gemini 4 and Claude models answer.
 
-Tested with Pi 1.8.0 and Node.js 22.19.0 or later, on Apple silicon macOS.
+Tested with Pi 1.8.0 on Apple silicon Macs. The provider requires Node.js 22.19.0 or later. If you use Node.js 26, install 26.15.1 or later.
 
 This is a fork of [Zac Bemis's `pi-antigravity-acp-provider`](https://github.com/zacbemis/pi-antigravity-acp-provider). It runs only Google's `agy` CLI, continues Pi forks and `/tree` branches from Antigravity's own conversation records, and keeps Pi in charge of compaction. Selected upstream fixes are cherry-picked with their authors. See [Differences from upstream](#differences-from-upstream) for the comparison, [CHANGELOG.md](CHANGELOG.md) for the fork's changes, and [DEVELOPMENT.md](DEVELOPMENT.md) for contributor notes and how upstream changes are taken in.
 
