@@ -22,11 +22,13 @@ describe("costRatesFor", () => {
 		expect(costRatesFor("gemini-pro-agent")).toEqual(rates);
 	});
 
-	it("rates Hydrogen at Google's published launch pricing, including the xhigh tier", () => {
+	it("rates Hydrogen and Helium at Google's published launch pricing, including the xhigh tier", () => {
 		const expected = { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 0 };
 		expect(costRatesFor("gemini-4-hydrogen")).toEqual(expected);
 		expect(costRatesFor("gemini-4-hydrogen-xhigh")).toEqual(expected);
 		expect(costRatesFor("gemini-4-hydrogen-low")).toEqual(expected);
+		expect(costRatesFor("gemini-helium")).toEqual(expected);
+		expect(costRatesFor("gemini-helium-xhigh")).toEqual(expected);
 	});
 
 	it("rates Carbon at the models.dev catalog prices", () => {

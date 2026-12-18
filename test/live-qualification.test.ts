@@ -34,7 +34,7 @@ describe.skipIf(!enabled)("live Antigravity ACP qualification", () => {
 			await acp.initialize();
 			const session = await acp.newSession(process.cwd());
 			await acp.setMode(session.sessionId, "yolo");
-			await acp.setModel(session.sessionId, "gemini-4-hydrogen-low");
+			await acp.setModel(session.sessionId, "gemini-helium-low");
 			const controller = new AbortController();
 			const pending = acp.prompt(
 				{
@@ -65,7 +65,7 @@ describe.skipIf(!enabled)("live Antigravity ACP qualification", () => {
 			const session = await first.newSession(process.cwd());
 			sessionId = session.sessionId;
 			await first.setMode(sessionId, "yolo");
-			await first.setModel(sessionId, "gemini-4-hydrogen-low");
+			await first.setModel(sessionId, "gemini-helium-low");
 			await first.prompt({
 				sessionId,
 				prompt: [{ type: "text", text: "Remember this exact private test marker: RESTORE_LIVE_48291. Reply only SAVED." }],
@@ -88,7 +88,7 @@ describe.skipIf(!enabled)("live Antigravity ACP qualification", () => {
 		try {
 			await second.initialize();
 			await second.resumeSession(sessionId!, process.cwd(), [], {});
-			await second.setModel(sessionId!, "gemini-4-hydrogen-low");
+			await second.setModel(sessionId!, "gemini-helium-low");
 			await second.prompt({
 				sessionId: sessionId!,
 				prompt: [{ type: "text", text: "What was the exact private test marker? Reply with only the marker." }],
@@ -122,7 +122,7 @@ describe.skipIf(!enabled)("live Antigravity ACP qualification", () => {
 			await acp.initialize();
 			const session = await acp.newSession(process.cwd(), undefined, [], antigravitySessionOptions("none", []));
 			await acp.setMode(session.sessionId, "yolo");
-			await acp.setModel(session.sessionId, "gemini-4-hydrogen-low");
+			await acp.setModel(session.sessionId, "gemini-helium-low");
 			const response = await acp.prompt({
 				sessionId: session.sessionId,
 				prompt: [
@@ -156,7 +156,7 @@ describe.skipIf(!enabled)("live Antigravity ACP qualification", () => {
 			await acp.initialize();
 			const session = await acp.newSession(process.cwd());
 			await acp.setMode(session.sessionId, "default");
-			await acp.setModel(session.sessionId, "gemini-4-hydrogen-low");
+			await acp.setModel(session.sessionId, "gemini-helium-low");
 			await acp.prompt({
 				sessionId: session.sessionId,
 				prompt: [
@@ -191,7 +191,7 @@ interface LiveTurn {
 // is listed in that catalogue and removed afterwards; no existing conversation is touched.
 describe.skipIf(!enabled)("live session branching", () => {
 	const liveModel: Model<"antigravity-acp"> = {
-		id: "gemini-4-hydrogen-low", name: "Gemini 4 Hydrogen (low)", api: "antigravity-acp", provider: "antigravity-acp", baseUrl: "",
+		id: "gemini-helium-low", name: "Gemini Helium (low)", api: "antigravity-acp", provider: "antigravity-acp", baseUrl: "",
 		reasoning: false, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1_000_000, maxTokens: 8192,
 	};
 	const claudeModel: Model<"antigravity-acp"> = { ...liveModel, id: "claude-sonnet-5-5-low", name: "Claude Sonnet 5.5 (low)" };

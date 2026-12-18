@@ -1,6 +1,6 @@
 # pi-antigravity-acp-provider
 
-A [Pi](https://github.com/earendil-works/pi) provider for **Google Antigravity** through `agy acp`, the ACP mode of Google's official `agy` CLI. You keep Pi's terminal, tools and session tree while Antigravity's Gemini 4 and Claude models answer.
+A [Pi](https://github.com/earendil-works/pi) provider for **Google Antigravity** through `agy acp`, the ACP mode of Google's official `agy` CLI. You keep Pi's terminal, tools and session tree while Antigravity's Gemini and Claude models answer.
 
 Tested with Pi 1.8.0 on Apple silicon Macs. The provider requires Node.js 22.19.0 or later. If you use Node.js 26, install 26.15.1 or later.
 
@@ -32,7 +32,7 @@ Pi keeps the terminal, the tools and the session history. Antigravity runs the m
 │  keeps conversations under ~/.gemini/pi-antigravity-acp/              │
 └────────────────────────────────────────────────────┬──────────────────┘
                                                      ▼
-                                          Gemini 4 and Claude models
+                                          Gemini and Claude models
 ```
 
 Each `agy acp` process gets a private, temporary view of `~/.gemini`. It links your sign-in and the rest of that directory, but leaves out your `mcp_config.json`, `agy` hooks and custom agents, and holds the provider's own versions of them instead.
@@ -76,7 +76,7 @@ The provider uses `agy` 1.5.30 on Apple silicon macOS. After a runtime upgrade, 
 
 ### Context window and compaction
 
-The provider reports a 492,000-token window to leave room for Pi to compact first. In a live test with Gemini 4 Hydrogen, `agy acp` 1.5.30 recorded a 512,000-token compaction limit even with `AGY_CLI_AUTO_COMPACT_OVERRIDE=840000`. A 506,421-token request kept the full history. The next prompt triggered Antigravity's own summary.
+The provider reports a 492,000-token window to leave room for Pi to compact first. In a live test with Gemini 4 Hydrogen, `agy acp` 1.5.30 recorded a 512,000-token compaction limit even with `AGY_CLI_AUTO_COMPACT_OVERRIDE=840000`. A 506,421-token request kept the full history. The next prompt triggered Antigravity's own summary. Gemini Helium records the same 512,000-token limit.
 
 Pi decides whether to compact only before your next prompt and after the model finishes answering one, so a long series of tool calls could reach Antigravity's limit before Pi checks. The provider checks every prompt and every set of tool results before sending them. It adds an estimate of the new content to Antigravity's own token count for the history that the conversation already holds. When the total would pass 492,000 tokens, the request fails with a context-overflow error, and Pi compacts and retries. The conversation then continues from Pi's summary, or your compaction extension's, rather than Antigravity's. The estimate counts one token per three bytes of text. It can overestimate prose and underestimate dense strings of digits. Antigravity has no count yet for messages added to a rebuilt conversation, so the provider estimates those the same way. A rebuilt conversation can therefore compact somewhat sooner than one that Antigravity has already counted.
 
@@ -126,7 +126,7 @@ Set `PI_ANTIGRAVITY_ACP_OAUTH_MODE=manual` to force this flow, or `PI_ANTIGRAVIT
 
 ## Features
 
-- Select Antigravity's Gemini 4 and Claude models from Pi's model menu, with each model's advertised effort levels on Shift+Tab. Gemini and Claude models draw on separate quota limits, so a session can switch to Claude when the Gemini limit runs out and keep its Antigravity conversation.
+- Select Antigravity's Gemini and Claude models from Pi's model menu, with each model's advertised effort levels on Shift+Tab. Gemini and Claude models draw on separate quota limits, so a session can switch to Claude when the Gemini limit runs out and keep its Antigravity conversation.
 - Run Pi's tools during Antigravity conversations, for up to 60 minutes per call.
 - Steer the model while a Pi tool runs, within the same turn.
 - Continue Pi forks, `/tree` branches, compacted sessions and reopened sessions from the history Pi selected.
@@ -214,7 +214,7 @@ A turn that fails with a provider error also carries one entry in the assistant 
 
 ### Models
 
-The model catalog comes from `agy acp`. Each model's effort-qualified IDs become one Pi model whose thinking levels are exactly the levels Antigravity lists for it. Antigravity's plan-and-execute orchestrator models are not offered, because the provider's history and context checks assume one model per turn; Pi subagents can pair planner and executor models instead. The last discovered catalog is saved in Pi's model store and restored at the next startup, so newly advertised models stay selectable before the network refresh finishes. Gemini 4 Neon is also in the offline catalog for cold startup. A listed model can still fail because of plan eligibility, staged rollout, or backend availability. If one returns `Requested entity was not found`, check access in the official Antigravity app or CLI with the same account and use another advertised model meanwhile.
+The model catalog comes from `agy acp`. Each model's effort-qualified IDs become one Pi model whose thinking levels are exactly the levels Antigravity lists for it. Antigravity's plan-and-execute orchestrator models are not offered, because the provider's history and context checks assume one model per turn; Pi subagents can pair planner and executor models instead. The last discovered catalog is saved in Pi's model store and restored at the next startup, so newly advertised models stay selectable before the network refresh finishes. Gemini Helium and Gemini 4 Neon are also in the offline catalog for cold startup. A listed model can still fail because of plan eligibility, staged rollout, or backend availability. If one returns `Requested entity was not found`, check access in the official Antigravity app or CLI with the same account and use another advertised model meanwhile.
 
 ## Reliability
 

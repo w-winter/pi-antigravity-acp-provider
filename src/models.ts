@@ -13,8 +13,8 @@ const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } as const;
  * Context reported to Pi. The models accept about 1M tokens, but `agy acp` replaces a conversation's
  * history with its own summary once a request would exceed the model's compaction limit, which it records
  * as 512,000 tokens for Gemini 4 Hydrogen on agy 1.5.30, even with AGY_CLI_AUTO_COMPACT_OVERRIDE=840000.
- * A 506,421-token request stayed intact and the next prompt triggered compaction. Leave room for
- * estimation error so Pi can compact first.
+ * A 506,421-token request stayed intact and the next prompt triggered compaction. Gemini Helium records the
+ * same limit. Leave room for estimation error so Pi can compact first.
  */
 const CONTEXT_WINDOW = 492_000;
 type Effort = "low" | "medium" | "high" | "xhigh";
@@ -23,7 +23,7 @@ type Variants = Partial<Record<Effort, string>>;
 /** Catalog rates in USD per million tokens. Flash / Argon / Carbon / Pro entries
  * match models.dev's Google / Vertex entries (retrieved 2026-11-11); Hydrogen
  * matches Google's published paid-tier pricing from its 2026-11-12 launch (not
- * yet in models.dev). Antigravity bills through a subscription, so these produce
+ * yet in models.dev), and Helium launched on 2026-12-18 at the same rates. Antigravity bills through a subscription, so these produce
  * a reference estimate rather than a billed amount — the same estimate OpenCode
  * shows for the same models. Unknown model families keep zero rates instead of
  * guessing. */
@@ -44,7 +44,7 @@ const PRO_RATES = {
 export function costRatesFor(modelId: string): Model<typeof API_ID>["cost"] {
 	const base = splitEffortSuffix(modelId)?.base ?? modelId;
 	if (/^gemini-3\.[678]-flash$/u.test(base)) return FLASH_RATES;
-	if (/^gemini-4-hydrogen$/u.test(base)) return HYDROGEN_RATES;
+	if (/^(gemini-4-hydrogen|gemini-helium)$/u.test(base)) return HYDROGEN_RATES;
 	if (/^gemini-4-argon$/u.test(base)) return ARGON_RATES;
 	if (/^gemini-4-carbon$/u.test(base)) return CARBON_RATES;
 	if (/^(gemini-3\.1-pro|gemini-pro-agent)$/u.test(base)) return PRO_RATES;
@@ -57,6 +57,12 @@ export const FALLBACK_MODELS: readonly Model<typeof API_ID>[] = [
 		low: "gemini-3.8-flash-low",
 		medium: "gemini-3.8-flash-medium",
 		high: "gemini-3.8-flash-high",
+	}),
+	reasoningModel("gemini-helium", "Gemini Helium", {
+		low: "gemini-helium-low",
+		medium: "gemini-helium-medium",
+		high: "gemini-helium-high",
+		xhigh: "gemini-helium-xhigh",
 	}),
 	reasoningModel("gemini-4-hydrogen", "Gemini 4 Hydrogen", {
 		low: "gemini-4-hydrogen-low",
