@@ -20,7 +20,7 @@ let mode = "default";
 let effort = "high";
 let permissionPromptId;
 let hangingPromptId;
-let bridgePromptId;
+let bridgePrompt;
 let mcpServer;
 // Each ACP session has its own identity, as in agy; tests that inspect conversation files can opt into a fixed one.
 let currentSessionId;
@@ -45,9 +45,9 @@ for await (const line of rl) {
 			send({ jsonrpc: "2.0", id: permissionPromptId, result: { stopReason: "cancelled" } });
 			permissionPromptId = undefined;
 		}
-		if (message.method === "session/cancel" && bridgePromptId !== undefined) {
-			send({ jsonrpc: "2.0", id: bridgePromptId, result: { stopReason: "cancelled" } });
-			bridgePromptId = undefined;
+		if (message.method === "session/cancel" && bridgePrompt) {
+			send({ jsonrpc: "2.0", id: bridgePrompt.id, result: { stopReason: "cancelled" } });
+			bridgePrompt = undefined;
 		}
 		continue;
 	}
@@ -233,6 +233,18 @@ for await (const line of rl) {
 		send({ jsonrpc: "2.0", id, result: {} });
 	} else if (method === "session/prompt") {
 		const text = params.prompt.filter((block) => block.type === "text").map((block) => block.text).join("\n");
+		if (bridgePrompt) {
+			if (text === "reject steering") {
+				send({ jsonrpc: "2.0", id, error: { code: -32602, message: "Steering refused" } });
+				continue;
+			}
+			// agy ends the old request but keeps the tool call open under the steering request.
+			send({ jsonrpc: "2.0", id: bridgePrompt.id, result: { stopReason: "end_turn",
+				usage: { inputTokens: 900, outputTokens: 100, totalTokens: 1000 } } });
+			bridgePrompt.id = id;
+			bridgePrompt.steering = text;
+			continue;
+		}
 		// agy runs these slash commands itself instead of prompting the model.
 		const joined = params.prompt.filter((block) => block.type === "text").map((block) => block.text).join("").trim();
 		const slash = joined === "/logout" ? "logout" : /^\/usage(?:\s|$)/iu.test(joined) ? "usage"
@@ -338,7 +350,8 @@ for await (const line of rl) {
 			continue;
 		}
 		if (!continuing && text.includes("bridge") && mcpServer) {
-			bridgePromptId = id;
+			const active = { id, steering: undefined };
+			bridgePrompt = active;
 			finishBeforePiResult(id);
 			const reportUsage = text.includes("usage");
 			if (reportUsage) { usageUpdate(0); usageUpdate(1000); }
@@ -354,26 +367,27 @@ for await (const line of rl) {
 				: invokeMcpTool(mcpServer, "from gemini", () => {
 					if (scenario !== "early-tool-turn-end") return;
 					setTimeout(() => {
-						if (bridgePromptId !== id) return;
-						bridgePromptId = undefined;
+						if (bridgePrompt !== active) return;
+						bridgePrompt = undefined;
 						notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "MCP timed out" } });
 						send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
 					}, 250);
 				});
 			void invocation.then(async (result) => {
 				if (text.includes("bridge delayed")) await new Promise((resolve) => setTimeout(resolve, 500));
-				if (bridgePromptId !== id) return;
-				bridgePromptId = undefined;
+				if (bridgePrompt !== active) return;
+				bridgePrompt = undefined;
+				const reply = active.steering ? `MCP: ${result}\nUser: ${active.steering}` : result;
 				if (reportUsage) usageUpdate(1800);
 				send({
 					jsonrpc: "2.0",
 					method: "session/update",
 					params: {
 						sessionId: params.sessionId,
-						update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: result } },
+						update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } },
 					},
 				});
-				send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn",
+				send({ jsonrpc: "2.0", id: active.id, result: { stopReason: "end_turn",
 					...(reportUsage ? { usage: { inputTokens: 2400, outputTokens: 200, totalTokens: 2600 } } : {}) } });
 			}).catch(() => undefined);
 			continue;
@@ -553,7 +567,7 @@ function finishBeforePiResult(id) {
 	if (!scenario?.startsWith("late-")) return;
 	// The real runtime's MCP deadline can expire while Pi is still executing the tool.
 	setTimeout(() => {
-		bridgePromptId = undefined;
+		bridgePrompt = undefined;
 		permissionPromptId = undefined;
 		send({ jsonrpc: "2.0", id, ...(scenario === "late-error"
 			? { error: { code: -32603, message: "Prompt ended before the Pi result" } }

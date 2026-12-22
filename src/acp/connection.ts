@@ -58,6 +58,13 @@ export interface AntigravityConnectionOptions extends Omit<AntigravityProcessOpt
 	maxFrameBytes?: number;
 }
 
+interface RunningPrompt {
+	watchdog: PromptWatchdog;
+	exhaustion: ResourceExhaustionTracker;
+	reject: (error: Error) => void;
+	steering: { response: Promise<PromptResponse>; deliverResults: () => void } | undefined;
+}
+
 export class AntigravityAcpConnection {
 	readonly process: AntigravityProcess;
 	readonly initialized: Promise<InitializeResponse>;
@@ -66,8 +73,7 @@ export class AntigravityAcpConnection {
 	private readonly processPolicy: PermissionMode;
 	private readonly promptIdleTimeoutMs: number;
 	private readonly promptWorkIdleTimeoutMs: number;
-	private readonly watchdogs = new Map<string, PromptWatchdog>();
-	private readonly exhaustion = new Map<string, ResourceExhaustionTracker>();
+	private readonly prompts = new Map<string, RunningPrompt>();
 	private readonly protocolFailure: Promise<never>;
 	private readonly processFailure: Promise<never>;
 	private readonly sessions = new Map<string, SessionState>();
@@ -87,7 +93,7 @@ export class AntigravityAcpConnection {
 			mcpServer: options.mcpServer && { server: options.mcpServer, callTimeoutMs: this.promptWorkIdleTimeoutMs },
 		});
 		this.process.onStderrLine((line) => {
-			for (const tracker of this.exhaustion.values()) tracker.noteStderrLine(line);
+			for (const prompt of this.prompts.values()) prompt.exhaustion.noteStderrLine(line);
 		});
 		let rejectProtocolFailure!: (error: Error) => void;
 		this.protocolFailure = new Promise<never>((_resolve, reject) => {
@@ -120,8 +126,9 @@ export class AntigravityAcpConnection {
 		// resume. Opt into the full v1 surface, not the experimental v2 protocol.
 		this.connection = client({ name: "pi-antigravity-acp-provider" })
 			.onRequest(methods.client.session.requestPermission, async ({ params: request }) => {
-				this.exhaustion.get(request.sessionId)?.noteProgress();
-				const release = this.watchdogs.get(request.sessionId)?.beginPermission();
+				const prompt = this.prompts.get(request.sessionId);
+				prompt?.exhaustion.noteProgress();
+				const release = prompt?.watchdog.beginPermission();
 				try {
 					return (await this.handlers.onPermission?.(request)) ?? { outcome: { outcome: "cancelled" } };
 				} finally {
@@ -129,8 +136,9 @@ export class AntigravityAcpConnection {
 				}
 			})
 			.onNotification(methods.client.session.update, async ({ params: notification }) => {
-				this.watchdogs.get(notification.sessionId)?.noteUpdate(notification);
-				this.exhaustion.get(notification.sessionId)?.noteProgress();
+				const prompt = this.prompts.get(notification.sessionId);
+				prompt?.watchdog.noteUpdate(notification);
+				prompt?.exhaustion.noteProgress();
 				if (notification.update.sessionUpdate === "config_option_update") {
 					this.updateSessionState(notification.sessionId, notification.update);
 				} else if (notification.update.sessionUpdate === "current_mode_update") {
@@ -319,7 +327,7 @@ export class AntigravityAcpConnection {
 
 	/** A parked Pi tool gets the bounded work-inactivity window, not an absolute deadline. */
 	holdPromptWatchdog(sessionId: string): () => void {
-		return this.watchdogs.get(sessionId)?.hold() ?? (() => undefined);
+		return this.prompts.get(sessionId)?.watchdog.hold() ?? (() => undefined);
 	}
 
 	async prompt(request: PromptRequest, signal?: AbortSignal): Promise<PromptResponse> {
@@ -356,6 +364,20 @@ export class AntigravityAcpConnection {
 				},
 				(error: unknown) => finish(() => reject(aborting ? abortError() : error)),
 			);
+		});
+	}
+
+	/** Send user input on the running turn. Release the tools only after agy acknowledges the new prompt. */
+	steer(request: PromptRequest, deliverResults: () => void): void {
+		const active = this.prompts.get(request.sessionId);
+		if (!active || active.steering) throw new AntigravityAcpError("history_conflict", "No active prompt is ready for steering");
+		const response = this.requestPrompt(request);
+		active.steering = { response, deliverResults };
+		// If agy rejects steering before acknowledging it, the old prompt is still waiting for the tools.
+		void response.catch((error: Error) => {
+			if (active.steering?.response !== response) return;
+			active.reject(error);
+			void this.close().catch(() => undefined);
 		});
 	}
 
@@ -441,8 +463,16 @@ export class AntigravityAcpConnection {
 		});
 	}
 
+	private async requestPrompt(request: PromptRequest): Promise<PromptResponse> {
+		try {
+			return await this.connection.agent.request(methods.agent.session.prompt, request);
+		} catch (error) {
+			throw classifyError(error);
+		}
+	}
+
 	private async withProgressWatchdog(request: PromptRequest): Promise<PromptResponse> {
-		if (this.watchdogs.has(request.sessionId)) {
+		if (this.prompts.has(request.sessionId)) {
 			throw new AntigravityAcpError("invalid_input", "An ACP prompt is already running for this session");
 		}
 		let rejectStall!: (error: Error) => void;
@@ -458,19 +488,24 @@ export class AntigravityAcpConnection {
 			rejectStall(rateLimitedError(message, exhaustion.retryCount, exhaustion.nextRetryDelayMs));
 			void this.close().catch(() => undefined);
 		});
-		this.watchdogs.set(request.sessionId, watchdog);
-		this.exhaustion.set(request.sessionId, exhaustion);
+		const active: RunningPrompt = { watchdog, exhaustion, reject: rejectStall, steering: undefined };
+		this.prompts.set(request.sessionId, active);
 		watchdog.arm();
+		const wait = (response: Promise<PromptResponse>) => Promise.race([response, this.protocolFailure, this.processFailure, stalled]);
 		try {
-			return await Promise.race([
-				this.connection.agent.request(methods.agent.session.prompt, request).catch((error: unknown) => { throw classifyError(error); }),
-				this.protocolFailure, this.processFailure, stalled,
-			]);
+			let response = await wait(this.requestPrompt(request));
+			// agy acknowledges steering by ending the old request. The new one finishes the same turn.
+			while (active.steering && response.stopReason === "end_turn") {
+				const next = active.steering;
+				active.steering = undefined;
+				next.deliverResults();
+				response = combinePromptUsage(response, await wait(next.response));
+			}
+			return response;
 		} finally {
 			watchdog.dispose();
 			exhaustion.dispose();
-			this.watchdogs.delete(request.sessionId);
-			this.exhaustion.delete(request.sessionId);
+			this.prompts.delete(request.sessionId);
 		}
 	}
 
@@ -496,6 +531,24 @@ export class AntigravityAcpConnection {
 			if (timer) clearTimeout(timer);
 		}
 	}
+}
+
+/** Each steering request reports only the tokens used since the previous request ended. */
+function combinePromptUsage(previous: PromptResponse, current: PromptResponse): PromptResponse {
+	const a = previous.usage;
+	const b = current.usage;
+	if (!a || !b) return current;
+	return {
+		...current,
+		usage: {
+			inputTokens: a.inputTokens + b.inputTokens,
+			outputTokens: a.outputTokens + b.outputTokens,
+			cachedReadTokens: (a.cachedReadTokens ?? 0) + (b.cachedReadTokens ?? 0),
+			cachedWriteTokens: (a.cachedWriteTokens ?? 0) + (b.cachedWriteTokens ?? 0),
+			thoughtTokens: (a.thoughtTokens ?? 0) + (b.thoughtTokens ?? 0),
+			totalTokens: a.totalTokens + b.totalTokens,
+		},
+	};
 }
 
 function classifyError(error: unknown): Error {

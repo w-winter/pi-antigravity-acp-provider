@@ -3,7 +3,7 @@ import type {
 	RequestPermissionRequest,
 	RequestPermissionResponse,
 } from "@agentclientprotocol/sdk/unstable";
-import type { Context, ImageContent, TextContent, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
+import type { Context, ImageContent, TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
@@ -17,6 +17,7 @@ import type { NativeToolsMode, PermissionMode } from "./config.js";
 import { PERMISSION_RESULT_KIND, PERMISSION_TOOL_NAME } from "./constants.js";
 import type { ContinuationVerdict, GenerationState, TurnLedger } from "./history-sync.js";
 import { PiMcpBridge, planToolProjection, type PiToolInvocation, type ToolOmission } from "./mcp/bridge.js";
+import { adaptPromptToCapabilities, buildLivePrompt } from "./stream/context.js";
 import type { PiEventWriter } from "./stream/pi-events.js";
 
 const PERMISSION_TIMEOUT_MS = 120_000;
@@ -28,8 +29,6 @@ const PERMISSION_RESULT = Type.Object({
 	cancelled: Type.Boolean(),
 });
 const TOOL_BATCH_MS = 100;
-/** Precedes steering carried on a tool result, so the agent reads it as the user's words rather than tool output. */
-const STEERING_HEADER = "[The user sent this message while the tool was running. It is not part of the tool output.]";
 
 export interface PendingPermission {
 	id: string;
@@ -194,19 +193,20 @@ export function pendingCalls(binding: Binding): Map<string, string> {
 	return pending;
 }
 
-/**
- * Resolves the parked MCP calls and permission request with the results Pi returned. Steering rides on the
- * last bridged result; admission guarantees one exists when Pi queued steering.
- */
+/** Steering must reach agy as user input before the tool results can start the next inference. */
 export function deliverContinuation(binding: Binding, verdict: Extract<ContinuationVerdict, { kind: "deliver" }>, context: Context): void {
-	const carrier = verdict.results.filter((result) => binding.pendingTools.has(result.toolCallId)).at(-1);
-	for (const result of verdict.results) {
+	const deliver = () => deliverResults(binding, verdict.results, context);
+	if (verdict.steering.length === 0) return deliver();
+	const prompt = adaptPromptToCapabilities(buildLivePrompt(verdict.steering, undefined), binding.initialize);
+	binding.connection.steer({ sessionId: binding.session.sessionId, prompt }, deliver);
+}
+
+function deliverResults(binding: Binding, results: readonly ToolResultMessage[], context: Context): void {
+	for (const result of results) {
 		const tool = binding.pendingTools.get(result.toolCallId);
 		if (!tool) continue;
 		binding.pendingTools.delete(result.toolCallId);
-		const delivered = toMcpToolResult(result);
-		if (result === carrier) delivered.content.push(...steeringContent(verdict.steering));
-		tool.resolve(delivered);
+		tool.resolve(toMcpToolResult(result));
 	}
 	const permission = binding.permission;
 	if (!permission) return;
@@ -268,13 +268,6 @@ export function findPermissionResult(context: Context, requestId: string): Permi
 
 export function toMcpToolResult(message: ToolResultMessage): CallToolResult {
 	return { content: message.content.map(toMcpContent), isError: message.isError };
-}
-
-function steeringContent(messages: readonly UserMessage[]): CallToolResult["content"] {
-	return messages.flatMap((message) => [
-		{ type: "text" as const, text: STEERING_HEADER },
-		...(Array.isArray(message.content) ? message.content.map(toMcpContent) : [{ type: "text" as const, text: message.content }]),
-	]);
 }
 
 function toMcpContent(block: TextContent | ImageContent): CallToolResult["content"][number] {

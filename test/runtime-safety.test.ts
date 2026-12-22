@@ -927,26 +927,6 @@ describe("tool projection diagnostics", () => {
 		expect(history.native.materialized.at(-1)?.records.map((record) => record.kind)).toEqual(["user", "assistant", "result"]);
 	});
 
-	it("carries a steering message on the parked call's result instead of rebuilding the turn", async () => {
-		const { runtime, entries, history } = setup();
-		const first = await drain(runtime.stream(model, { tools, messages: [user("use bridge")] }, { sessionId: "steering", apiKey: "test-key" }));
-		const call = first.content.find((block) => block.type === "toolCall");
-		if (call?.type !== "toolCall") throw new Error("missing tool");
-		const result = { role: "toolResult" as const, toolCallId: call.id, toolName: call.name, content: [{ type: "text" as const, text: "tool output" }], isError: false, timestamp: 2 };
-		const steered = [user("use bridge"), first, result, user("STEER_NOW", 3)];
-		const reply = await drain(runtime.stream(model, { tools, messages: steered }, { sessionId: "steering", apiKey: "test-key" }));
-		expect(reply.stopReason).toBe("stop");
-		const text = reply.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("");
-		expect(text).toContain("tool output");
-		expect(text).toContain("STEER_NOW");
-		expect(entries().filter((entry) => entry.method === "session/prompt")).toHaveLength(1);
-		expect(history.native.materialized).toHaveLength(0);
-		// The native history now holds the steered history, so the next prompt continues it.
-		await drain(runtime.stream(model, { tools, messages: [...steered, reply, user("next", 4)] }, { sessionId: "steering", apiKey: "test-key" }));
-		expect(history.native.materialized).toHaveLength(0);
-		expect(entries().filter((entry) => entry.method === "session/new")).toHaveLength(1);
-	});
-
 	it("keeps tools beyond 64, excludes the permission broker and fingerprints descriptions/omissions", () => {
 		const active = Array.from({ length: 67 }, (_, i) => ({ name: `t${i}`, description: "tool", parameters: Type.Object({}) }));
 		const bridge = new PiMcpBridge({ tools: [...active, { name: PERMISSION_TOOL_NAME, description: "broker", parameters: Type.Object({}) }], onCall: async () => ({ content: [] }) });

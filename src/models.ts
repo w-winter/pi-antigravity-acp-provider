@@ -9,14 +9,10 @@ export const PROVIDER_ID = "antigravity-acp";
 export const API_ID = "antigravity-acp";
 
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } as const;
-/**
- * Context reported to Pi. The models accept about 1M tokens, but `agy acp` replaces a conversation's
- * history with its own summary once a request would exceed the model's compaction limit, which it records
- * as 512,000 tokens for Gemini 4 Hydrogen on agy 1.5.30, even with AGY_CLI_AUTO_COMPACT_OVERRIDE=840000.
- * A 506,421-token request stayed intact and the next prompt triggered compaction. Gemini Helium records the
- * same limit. Leave room for estimation error so Pi can compact first.
- */
-const CONTEXT_WINDOW = 492_000;
+/** agy acp 1.6.2 caps the override at 75% of Gemini's 1,048,576 tokens. Without it, agy compacts at 512,000. */
+export const AGY_COMPACTION_LIMIT = 786_432;
+/** Leave about 20,000 tokens for estimation error so Pi can compact first. */
+const CONTEXT_WINDOW = 766_000;
 type Effort = "low" | "medium" | "high" | "xhigh";
 type Variants = Partial<Record<Effort, string>>;
 

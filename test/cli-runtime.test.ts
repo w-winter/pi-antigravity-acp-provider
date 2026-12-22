@@ -205,13 +205,13 @@ describe("qualified CLI installation", () => {
 
 describe("CLI update eligibility", () => {
 	it("reports an unqualified latest release as pending and installs only the pinned release", async () => {
-		latestVersion = "1.5.31";
+		latestVersion = "1.6.3";
 		await expect(checkCliRuntimeUpdate()).resolves.toEqual({
-			installedVersion: undefined, latestVersion: "1.5.31", approvedVersion: QUALIFIED_CLI_RELEASE.version,
-			pendingVersion: "1.5.31", updateAvailable: true, managed: true,
+			installedVersion: undefined, latestVersion: "1.6.3", approvedVersion: QUALIFIED_CLI_RELEASE.version,
+			pendingVersion: "1.6.3", updateAvailable: true, managed: true,
 		});
 		await expect(ensureCliRuntimeReady()).resolves.toEqual({
-			kind: "ready-with-pending-release", runningVersion: QUALIFIED_CLI_RELEASE.version, pendingVersion: "1.5.31",
+			kind: "ready-with-pending-release", runningVersion: QUALIFIED_CLI_RELEASE.version, pendingVersion: "1.6.3",
 		});
 		expect(fetchMock.mock.calls.filter(([url]) => url === QUALIFIED_CLI_RELEASE.archiveUrl)).toHaveLength(1);
 		await expect(checkCliRuntimeUpdate()).resolves.toMatchObject({ updateAvailable: false });
@@ -253,9 +253,9 @@ describe("CLI update eligibility", () => {
 	});
 
 	it("compares manifest versions numerically and rejects malformed ones", async () => {
-		latestVersion = "1.5.100";
-		await expect(checkCliRuntimeUpdate()).resolves.toMatchObject({ pendingVersion: "1.5.100" });
-		latestVersion = "1.5.3";
+		latestVersion = "1.6.100";
+		await expect(checkCliRuntimeUpdate()).resolves.toMatchObject({ pendingVersion: "1.6.100" });
+		latestVersion = "1.6.1";
 		await expect(checkCliRuntimeUpdate(true)).resolves.toMatchObject({ pendingVersion: undefined });
 		latestVersion = "latest";
 		await expect(checkCliRuntimeUpdate(true)).rejects.toThrow(/Invalid Antigravity ACP version/);

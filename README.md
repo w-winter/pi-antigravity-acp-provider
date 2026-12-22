@@ -26,7 +26,7 @@ Pi keeps the terminal, the tools and the session history. Antigravity runs the m
 │                                    └───────────────┬────────────────┘ │
 └────────────────────────────────────────────────────┼──────────────────┘
                                                      │ ACP over stdio
-┌─ agy acp  (child process, verified agy 1.5.30) ────▼──────────────────┐
+┌─ agy acp  (child process, verified agy 1.6.2) ─────▼──────────────────┐
 │  signed in with your Google account, shared with the agy CLI          │
 │  sees Pi's tools as mcp_pi-bridge_pi_read, mcp_pi-bridge_pi_bash, …   │
 │  keeps conversations under ~/.gemini/pi-antigravity-acp/              │
@@ -48,12 +48,13 @@ Each `agy acp` process gets a private, temporary view of `~/.gemini`. It links y
                   │◄── tool call: bash ─────┤◄── MCP call: bash ──────┤ waits
  Pi runs bash     │                         │                         │   ⋮
  (you may steer)  │                         │                         │   ⋮
-                  ├── result (+ steer) ────►├── result + steer ──────►│ goes on
+                  ├── result (+ steer) ────►├── prompt if steering ──►│
+                  │                         ├── MCP result ──────────►│ goes on
                   │◄── final text ──────────┤◄── rest of the reply ───┤
  reply done       │                         │                         │
 ```
 
-One Antigravity prompt normally spans the whole turn. While Pi runs a tool, Antigravity waits on that MCP call for up to 60 minutes. A message you send meanwhile is appended to the tool's result, marked as your message rather than tool output, so the model's next response sees both and the conversation is not rebuilt.
+While Pi runs a tool, Antigravity waits on that MCP call for up to 60 minutes. If you send a message while the tool runs, the provider sends it as a user message on the same turn before returning the tool result. The model sees your instructions separately from the tool output.
 
 ### How Pi's tools reach Antigravity
 
@@ -72,13 +73,13 @@ Antigravity keeps each conversation in its own database under `~/.gemini/pi-anti
 
 Pi records the text, tool calls and results of Antigravity's replies. Antigravity's thoughts and the steps of its own built-in tools exist only in Antigravity's conversation, so a rebuilt conversation lacks them. Pi shows a notice when a conversation that matched the selected history could not be copied, for example because its database was removed, so the provider imported those messages from Pi instead. `history-events.jsonl` records every rebuild with the number of messages copied and imported. A parallel tool batch that has to be rebuilt lists its results in call order, and any message you sent while the tools ran comes after the results.
 
-The provider uses `agy` 1.5.30 on Apple silicon macOS. After a runtime upgrade, the first prompt in each existing session rebuilds the selected history from Pi because the provider only copies native records from the same storage version. `/antigravity-acp doctor` shows the runtime and the most recent history operation.
+The provider uses `agy` 1.6.2 on Apple silicon macOS. After a runtime upgrade, the first prompt in each existing session rebuilds the selected history from Pi because the provider only copies native records from the same storage version. `/antigravity-acp doctor` shows the runtime and the most recent history operation.
 
 ### Context window and compaction
 
-The provider reports a 492,000-token window to leave room for Pi to compact first. In a live test with Gemini 4 Hydrogen, `agy acp` 1.5.30 recorded a 512,000-token compaction limit even with `AGY_CLI_AUTO_COMPACT_OVERRIDE=840000`. A 506,421-token request kept the full history. The next prompt triggered Antigravity's own summary. Gemini Helium records the same 512,000-token limit.
+The provider gives Pi a **766,000-token context window** and sets `AGY_CLI_AUTO_COMPACT_OVERRIDE=786432` for its own `agy acp` processes. This leaves Pi about 20,000 tokens to account for estimation errors and compact first. The provider sets this value regardless of your shell settings. You can configure standalone `agy` separately.
 
-Pi decides whether to compact only before your next prompt and after the model finishes answering one, so a long series of tool calls could reach Antigravity's limit before Pi checks. The provider checks every prompt and every set of tool results before sending them. It adds an estimate of the new content to Antigravity's own token count for the history that the conversation already holds. When the total would pass 492,000 tokens, the request fails with a context-overflow error, and Pi compacts and retries. The conversation then continues from Pi's summary, or your compaction extension's, rather than Antigravity's. The estimate counts one token per three bytes of text. It can overestimate prose and underestimate dense strings of digits. Antigravity has no count yet for messages added to a rebuilt conversation, so the provider estimates those the same way. A rebuilt conversation can therefore compact somewhat sooner than one that Antigravity has already counted.
+Pi decides whether to compact only before your next prompt and after the model finishes answering one, so a long series of tool calls could reach Antigravity's limit before Pi checks. The provider checks every prompt and every set of tool results before sending them. It adds an estimate of the new content to Antigravity's own token count for the history that the conversation already holds. When the total would pass 766,000 tokens, the request fails with a context-overflow error, and Pi compacts and retries. The conversation then continues from Pi's summary, or your compaction extension's, rather than Antigravity's. The estimate counts one token per three bytes of text. It can overestimate prose and underestimate dense strings of digits. Antigravity has no count yet for messages added to a rebuilt conversation, so the provider estimates those the same way. A rebuilt conversation can therefore compact somewhat sooner than one that Antigravity has already counted.
 
 Antigravity can also cut off the end of a single user message. In a separate test, `agy acp` 1.5.30 kept 191,985 bytes of a 220,000-byte message. Pi's session instructions also take space when they accompany your request. For long inputs, save the text to a file and ask the model to read it in sections.
 
@@ -98,7 +99,7 @@ In Pi:
 
 1. Optionally run `/antigravity-acp setup` for a runtime and sign-in check.
 2. Run `/login`, choose **Sign in with an account**, then **Google Antigravity (ACP)**.
-3. If needed, wait while the provider downloads and verifies Google's `agy` release. Pi shows progress. The extracted binary is about 266 MB.
+3. If needed, wait while the provider downloads and verifies Google's `agy` release. Pi shows progress. The extracted binary is about 313 MB.
 4. Complete the Google login in the browser.
 5. Run `/antigravity-acp setup` again to check the sign-in over the network and discover models.
 6. Run `/model` and select one of the `antigravity-acp` models.
@@ -242,7 +243,7 @@ This comparison uses [upstream `pi-antigravity-acp-provider` at `15bf1a6`](https
 
 ### Runtime and sign-in
 
-- Runs `agy acp` from a provider-managed copy of `agy` 1.5.30 on Apple silicon macOS. Upstream runs Google's standalone ACP server by default, from an Ed25519-signed runtime catalog covering Linux, macOS and Windows, and offers the installed `agy` CLI as an experimental second provider without managed updates, quota, account changes or restoring sessions across restarts.
+- Runs `agy acp` from a provider-managed copy of `agy` 1.6.2 on Apple silicon macOS. Upstream runs Google's standalone ACP server by default, from an Ed25519-signed runtime catalog covering Linux, macOS and Windows, and offers the installed `agy` CLI as an experimental second provider without managed updates, quota, account changes or restoring sessions across restarts.
 - Shares the `agy` CLI's Google sign-in. Upstream keeps a separate Google login for each Pi profile.
 - Reads quota with `agy usage --json`. Upstream sends Antigravity's `/usage` command to a short-lived ACP session.
 
@@ -253,7 +254,7 @@ This comparison uses [upstream `pi-antigravity-acp-provider` at `15bf1a6`](https
 
 ### Context window
 
-- Checks every prompt and set of tool results against a 492,000-token window so Pi can compact before Antigravity does. Upstream defaults to 450,000 tokens, accepts any configured value up to 1,000,000, and has no check between Pi's compaction points.
+- Checks every prompt and set of tool results against a 766,000-token window so Pi can compact before Antigravity does. Upstream defaults to 450,000 tokens, accepts any configured value up to 1,000,000, and has no check between Pi's compaction points.
 
 ### Pi's tools and Antigravity's built-in tools
 
@@ -262,7 +263,7 @@ This comparison uses [upstream `pi-antigravity-acp-provider` at `15bf1a6`](https
 
 ### Steering
 
-- Delivers a message you send while a Pi tool runs with that tool's result, in the same Antigravity turn. Upstream cancels the running prompt and sends the message as a new request, with the tool result included as text.
+- Uses ACP steering to send your message on the running turn before returning the Pi tool result. Upstream cancels the running prompt and sends the message as a new request, with the tool result included as text.
 
 ### Models
 

@@ -1,6 +1,6 @@
 # Runtime updates
 
-The provider runs its own copy of Google's `agy` CLI, separate from the npm package and from any `agy` you installed yourself. It runs one `agy` release: the release whose conversation storage, tool controls and compaction limit this version of the provider was tested against. `QUALIFIED_CLI_RELEASE` in `src/acp/cli-runtime.ts` defines it with the release version, platform, archive URL, archive SHA-512, binary SHA-256 and storage contract ID. The current release is 1.5.30 for Apple silicon macOS, the only supported platform.
+The provider runs its own copy of Google's `agy` CLI, separate from the npm package and from any `agy` you installed yourself. It runs one `agy` release: the release whose conversation storage, tool controls and compaction limit this version of the provider was tested against. `QUALIFIED_CLI_RELEASE` in `src/acp/cli-runtime.ts` defines it with the release version, platform, archive URL, archive SHA-512, binary SHA-256 and storage contract ID. The current release is 1.6.2 for Apple silicon macOS, the only supported platform.
 
 ## Installation
 

@@ -6,6 +6,7 @@ process.stderr.write(
 	JSON.stringify({
 		sslCertFile: process.env.SSL_CERT_FILE ?? null,
 		forceFileStorage: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null,
+		autoCompactOverride: process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE ?? null,
 	}),
 );
 process.exit(0);

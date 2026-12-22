@@ -65,6 +65,12 @@ function expectOverflow(reply: AssistantMessage): void {
 }
 
 describe("context window guard", () => {
+	it("reserves agy's startup tokens before the first measurement", async () => {
+		const { runtime, calls } = setup();
+		expectOverflow(await turn(runtime, [user(filler(WINDOW - 12_000))], "fresh"));
+		expect(calls("session/prompt")).toBe(0);
+	});
+
 	it("fails a prompt that would cross the window before Antigravity receives it", async () => {
 		const { runtime, calls } = setup();
 		const prompts = () => calls("session/prompt");

@@ -571,17 +571,17 @@ export class AntigravityRuntime {
 		const measured = binding.contextUsed === undefined
 			? binding.generation.tip.measured
 			: { tokens: binding.contextUsed, count: binding.turn!.count + 1 };
+		const permission = binding.permission;
 		try {
 			assertContextFits(contextWindow, measured, conversation, undefined);
+			binding.writer = writer;
+			binding.turn = { ...binding.turn!, count: verdict.count, digest: verdict.digest, slice: undefined };
+			this.touchBinding(binding);
+			deliverContinuation(binding, verdict, context);
 		} catch (error) {
 			this.retireTurn(binding);
 			throw error;
 		}
-		binding.writer = writer;
-		binding.turn = { ...binding.turn!, count: verdict.count, digest: verdict.digest, slice: undefined };
-		this.touchBinding(binding);
-		const permission = binding.permission;
-		deliverContinuation(binding, verdict, context);
 		await awaitContinuation(binding, signal);
 		if (!writer.finished) {
 			writer.fail(

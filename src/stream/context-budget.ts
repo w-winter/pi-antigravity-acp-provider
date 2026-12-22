@@ -2,8 +2,8 @@ import { AntigravityAcpError } from "../acp/errors.js";
 import type { ContextMeasurement } from "../acp/session-store.js";
 import type { ConversationMessage } from "../history.js";
 
-/** Antigravity's system prompt and tool declarations in an otherwise empty session measured 9,087 to 9,562 tokens. */
-const ANTIGRAVITY_BASE_TOKENS = 10_000;
+/** A fresh agy acp 1.6.2 session with Gemini Helium used about 12,100 tokens before any Pi tools. */
+const ANTIGRAVITY_BASE_TOKENS = 13_000;
 /**
  * Antigravity estimated imported prose at about one token per three bytes, 1.6 times the model's own count.
  * Code tokenizes at close to this rate, so it bounds content the model has not yet measured.

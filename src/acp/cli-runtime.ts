@@ -23,18 +23,18 @@ interface QualifiedCliRelease {
 }
 
 export const QUALIFIED_CLI_RELEASE: QualifiedCliRelease = Object.freeze({
-	version: "1.5.30",
+	version: "1.6.2",
 	platform: "darwin-aarch64",
-	binarySha256: "7cd27f5a70f4ac8987f71f63bd46cea9be4eb02eb7782495dce665c7b37adc11",
-	archiveUrl: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-6546581994995712/darwin-arm/cli_mac_arm64.tar.gz",
-	archiveSha512: "e6fcb2c45c73fb3865dd7e15c41a42d93c2d20133dd99899f74e369f9e2580a40cd42b231c047948e2d41aef7400808a6a64b65002a321a5ae330f6c64c039c6",
-	contractId: "agy-cli-1.5.30-darwin-aarch64-v1",
+	binarySha256: "9c31842f91de3cdf2ea6569debb2d22784ba75cefe0d7fc010c1153be94e2acd",
+	archiveUrl: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.2-5702762789470208/darwin-arm/cli_mac_arm64.tar.gz",
+	archiveSha512: "3acd4381990493ae9380b7870e76602c85d28abe00c6335b3b09be1aaf12dcbeb784ceddea4d2ad3c98f2a4b3c7eefccf0e880c9235a5aeec7b89ab643630ec0",
+	contractId: "agy-cli-1.6.2-darwin-aarch64-v1",
 });
 
 const LATEST_URL = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json";
 const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60_000;
 const execFileAsync = promisify(execFile);
-/** File identity of the last executable whose SHA-256 matched; hashing the 266 MB binary takes about 140 ms. */
+/** File identity of the last executable whose SHA-256 matched, to avoid hashing it on every turn. */
 let verifiedExecutable: string | undefined;
 
 interface InstalledCliRuntime {

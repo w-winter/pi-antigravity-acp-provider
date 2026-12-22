@@ -14,6 +14,7 @@ import {
 	resolveNodeBinary,
 	resolveSupervisorEntry,
 } from "../src/acp/process.js";
+import { FALLBACK_MODELS } from "../src/models.js";
 
 const parentFixture = fileURLToPath(new URL("./fixtures/watchdog-parent.mjs", import.meta.url));
 const agentFixture = fileURLToPath(new URL("./fixtures/long-agent.mjs", import.meta.url));
@@ -176,6 +177,17 @@ describe("resolveDefaultSslCertFile", () => {
 	});
 });
 
+it("starts agy with a compaction limit above Pi's window even if the shell sets a lower one", async () => {
+	const child = new AntigravityProcess({
+		cwd: process.cwd(), entryPath: envDumpFixture,
+		env: { ...process.env, AGY_CLI_AUTO_COMPACT_OVERRIDE: "512000" },
+	});
+	const exit = await child.exited;
+	expect(exit.code).toBe(0);
+	expect(exit.stderrTail).toContain('"autoCompactOverride":"786432"');
+	expect(FALLBACK_MODELS.find((model) => model.id === "gemini-helium")?.contextWindow).toBe(766_000);
+});
+
 describe("applyDefaultTlsEnvironment", () => {
 	it("preserves explicit SSL_CERT_FILE if already set", () => {
 		const env = applyDefaultTlsEnvironment({ SSL_CERT_FILE: "/custom/ca.crt" });
@@ -319,7 +331,7 @@ describe("applyDefaultTlsEnvironment", () => {
 						}),
 					]);
 					expect(exit.code).toBe(0);
-					expect(JSON.parse(exit.stderrTail)).toEqual({ sslCertFile: certFile, forceFileStorage: null });
+					expect(JSON.parse(exit.stderrTail)).toMatchObject({ sslCertFile: certFile, forceFileStorage: null });
 				} finally {
 					await child.close();
 				}

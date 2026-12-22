@@ -219,6 +219,41 @@ describe("session branching", () => {
 		expect(owner?.waitingForPermission).toBe(true);
 	});
 
+	it.each(["accept", "reject", "abort"])("sends steering as user input while the MCP call is parked (%s)", async (outcome) => {
+		const { runtime, history } = setup();
+		const id = "steering";
+		register(runtime, { piSessionId: id });
+		const prompt = user(outcome === "abort" ? "use bridge delayed" : "use bridge usage");
+		const slice = await turn(runtime, [prompt], id);
+		const call = slice.content.find((block) => block.type === "toolCall");
+		if (!call) throw new Error("missing tool call");
+		const result = { role: "toolResult" as const, toolCallId: call.id, toolName: call.name,
+			content: [{ type: "text" as const, text: "tool output" }], isError: false, timestamp: 2 };
+		const steer = user(outcome === "reject" ? "reject steering" : "STEER_NOW", 3);
+		const messages = [prompt, slice, result, steer];
+		const controller = new AbortController();
+		const pending = turn(runtime, messages, id, controller.signal);
+		if (outcome === "abort") {
+			await vi.waitFor(async () => expect((await runtime.snapshot()).processes[0]?.waitingForTools).toBe(0));
+			controller.abort();
+		}
+		const reply = await pending;
+		if (outcome === "accept") {
+			expect(reply.stopReason).toBe("stop");
+			expect(reply.content).toContainEqual({ type: "text", text: "MCP: tool output\nUser: STEER_NOW" });
+			expect(reply.usage.totalTokens).toBe(1800);
+			expect((await runtime.snapshot()).metrics.totals).toMatchObject({ turns: 1, input: 3300, output: 300 });
+			expect((await turn(runtime, [...messages, reply, user("next", 4)], id)).stopReason).toBe("stop");
+			expect(generations(history, id)).toHaveLength(1);
+			expect(history.native.materialized).toHaveLength(0);
+		} else {
+			expect(reply.stopReason).toBe(outcome === "abort" ? "aborted" : "error");
+			if (outcome === "reject") expect(reply.errorMessage).toContain("Steering refused");
+			expect(history.catalog.receipts(generations(history, id)[0]!.nativeSessionId)).toHaveLength(0);
+			expect((await turn(runtime, [user("next")], id)).stopReason).toBe("stop");
+		}
+	});
+
 	it("delivers racing identical tool results once and rejects the duplicate without replacing the running prompt", async () => {
 		const { runtime, history } = setup();
 		register(runtime, { piSessionId: "race" });

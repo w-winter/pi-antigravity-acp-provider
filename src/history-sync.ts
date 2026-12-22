@@ -383,7 +383,7 @@ export class HistorySync {
  * Admits a tool or permission callback only for the exact history the parked
  * prompt received: the same prefix, the assistant slice it delivered, the pending
  * results, and then only the user messages Pi queued while the tools ran. Those
- * steering messages need a Pi tool result to carry them; a permission decision cannot.
+ * steering messages require a parked Pi tool call, not just a permission decision.
  */
 export function validateContinuation(
 	ledger: TurnLedger | undefined,
@@ -415,7 +415,7 @@ export function validateContinuation(
 		return { kind: "reject", reason: "the tool results do not match the pending calls" };
 	}
 	if (steering.length > 0 && results.every((result) => result.toolName === PERMISSION_TOOL_NAME)) {
-		return { kind: "reject", reason: "steering arrived with only a permission decision to carry it" };
+		return { kind: "reject", reason: "steering arrived during a permission decision with no Pi tool call" };
 	}
 	return { kind: "deliver", results, steering, count: messages.length, digest: claims.digest(messages.length) };
 }

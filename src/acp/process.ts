@@ -8,6 +8,7 @@ import type { McpServer } from "@agentclientprotocol/sdk/unstable";
 
 import { resolveAntigravityAcpLaunch } from "./antigravity.js";
 import type { NativeToolsMode, PermissionMode } from "../config.js";
+import { AGY_COMPACTION_LIMIT } from "../models.js";
 import { redact } from "./errors.js";
 import { applyAcpProxyEnvironment } from "./proxy.js";
 const STDERR_LIMIT = 16 * 1024;
@@ -174,6 +175,7 @@ export class AntigravityProcess {
 		env.PI_ANTIGRAVITY_NATIVE_TOOLS = options.nativeTools ?? "none";
 		env.PI_ANTIGRAVITY_PERMISSION_MODE = options.permissionMode ?? "default";
 		env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
+		env.AGY_CLI_AUTO_COMPACT_OVERRIDE = String(AGY_COMPACTION_LIMIT);
 		// The supervisor writes this to the private configuration and removes it from the agent's environment.
 		if (options.mcpServer) env.PI_ANTIGRAVITY_MCP_CONFIG = mcpConfig(options.mcpServer);
 		else delete env.PI_ANTIGRAVITY_MCP_CONFIG;

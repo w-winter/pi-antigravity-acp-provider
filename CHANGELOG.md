@@ -2,6 +2,16 @@
 
 This file lists notable changes to this fork, newest first. The fork has no version numbers of its own, so changes are grouped by the date they landed on main. It started from upstream 0.1.21 ([`4e827f6`](https://github.com/zacbemis/pi-antigravity-acp-provider/commit/4e827f6)). Upstream's [release notes](docs/releases/) cover earlier history. Each entry says what was wrong or missing, then what the provider does now.
 
+## 2026-12-22
+
+### Changed
+
+- The provider runs `agy acp` 1.6.2 and raises Pi's context window from 492,000 to 766,000 tokens. It sets Antigravity's compaction threshold to 786,432 tokens on each ACP process, so you don't need a shell override. The first prompt after the upgrade rebuilds each session from Pi's selected history.
+
+### Fixed
+
+- Gemini Helium sometimes ignored messages sent while a Pi tool was running because they arrived as part of the tool output. The provider now uses ACP steering to send those messages as user input on the same turn.
+
 ## 2026-12-18
 
 ### Added
