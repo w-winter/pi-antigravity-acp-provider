@@ -33,17 +33,17 @@ CI checks Node 22.19.0 and 24: typecheck, tests, packing, the packed install, an
 
 ## Supported versions
 
-- Pi 1.8.x. Both Pi development packages are pinned together to 1.8.0. The host-provided Pi packages remain wildcard peers, following Pi's package contract.
+- Pi 1.11.x. Both Pi development packages are pinned together to 1.11.0. The host-provided Pi packages remain wildcard peers, following Pi's package contract.
 - Node.js 22.19.0 and 24. Node declarations track the 24.x line; Node 26 declarations are excluded until that runtime is supported.
-- ACP SDK 2.12.1 and ACP protocol 1, through the SDK's full-v1 `/unstable` entrypoint for draft usage and session lifecycle fields. See [ACP-SDK-MIGRATION.md](docs/ACP-SDK-MIGRATION.md).
+- ACP SDK 2.15.0 and ACP protocol 1, through the SDK's full-v1 `/unstable` entrypoint for draft usage and session lifecycle fields. See [ACP-SDK-MIGRATION.md](docs/ACP-SDK-MIGRATION.md).
 - Google's `agy` CLI 1.6.2 on Apple silicon macOS, the release defined by `QUALIFIED_CLI_RELEASE`. See [RUNTIME-UPDATES.md](docs/RUNTIME-UPDATES.md).
-- TypeScript 7.0.2. The multiprocess session-store tests bundle the implementation with esbuild, which avoids removed compiler APIs while keeping real lock contention between processes.
+- TypeScript 7.1.2. The multiprocess session-store tests bundle the implementation with esbuild, which avoids removed compiler APIs while keeping real lock contention between processes.
 
 ## Dependency updates
 
 Pi's two packages are updated together. Pin ACP SDK updates exactly and keep the model-selection, usage, cancellation, permission and transport tests passing; SDK 2.x is still ACP protocol v1. Before committing an update, run `npm run check`, the packed install, and the full audit. An audit finding reports an advisory in a dependency. Whether the provider reaches the affected code needs checking separately. Do not use `npm audit fix --force` in place of compatibility work.
 
-Pi 1.8.0 pins `minimatch` 11.0.9, which has a low-severity advisory that no Pi release fixes yet. The audit at `moderate` passes, and production dependencies have no advisories. Development dependencies do not patch a user's separately installed Pi, so keep the host updated as well.
+Pi 1.11.0 pins `semver` 7.8.5. The development install overrides it to 7.8.6 for [GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6). Remove the override when Pi pins a patched version. The override applies only to this repository, so update the Pi host separately.
 
 ## Qualifying an agy release
 

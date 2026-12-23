@@ -2,6 +2,12 @@
 
 This file lists notable changes to this fork, newest first. The fork has no version numbers of its own, so changes are grouped by the date they landed on main. It started from upstream 0.1.21 ([`4e827f6`](https://github.com/zacbemis/pi-antigravity-acp-provider/commit/4e827f6)). Upstream's [release notes](docs/releases/) cover earlier history. Each entry says what was wrong or missing, then what the provider does now.
 
+## 2026-12-23
+
+### Changed
+
+- Updated the ACP SDK to 2.15.0, the MCP SDK to 1.32.3 and the Pi development packages to 1.11.0. The dependency updates address advisories in `hono`, `minimatch` and `semver`.
+
 ## 2026-12-22
 
 ### Changed
