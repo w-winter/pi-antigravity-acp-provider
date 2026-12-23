@@ -17,7 +17,7 @@ On first use and whenever the file changes, the provider checks the binary's SHA
 /antigravity-acp update
 ```
 
-The provider reads the release manifest that Google publishes for `agy`'s own updater, at most once a day unless an update command forces a check. A release newer than the qualified one is reported as pending and never installed, because the provider has not tested it. At the start of each Pi session, every mode shows a notice the first time it sees each pending release, and `/antigravity-acp doctor` lists it.
+The provider reads the release manifest that Google publishes for `agy`'s own updater, at most once a day unless an update command forces a check. A release newer than the qualified one is reported as pending and never installed, because the provider has not tested it. All modes start the check in the background when a session opens, so you can use Pi while the check runs. Pi shows one notice per pending release per process. If you close or reload the session before the check finishes, the next session can still show the notice. You can also see pending releases with `/antigravity-acp doctor`.
 
 - `automatic` and `manual` check only at session start and when you run `/antigravity-acp update`. Turns make no update request, because the installed release is always the qualified one.
 - `notify` also reports when the qualified release is not installed.

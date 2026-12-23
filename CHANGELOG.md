@@ -8,6 +8,10 @@ This file lists notable changes to this fork, newest first. The fork has no vers
 
 - Updated the ACP SDK to 2.15.0, the MCP SDK to 1.32.3 and the Pi development packages to 1.11.0. The dependency updates address advisories in `hono`, `minimatch` and `semver`.
 
+### Fixed
+
+- A slow check for new `agy` releases could delay Pi startup in every update mode. The check now runs in the background. If you reload or quit, the old session skips the notification. Adapted from [Zac Bemis's startup fix](https://github.com/zacbemis/pi-antigravity-acp-provider/pull/174).
+
 ## 2026-12-22
 
 ### Changed

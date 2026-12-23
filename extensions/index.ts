@@ -12,9 +12,9 @@ import { nativeToolsAgent } from "../src/acp/native-tools.js";
 import { resolveAntigravityAcpEntry } from "../src/acp/process.js";
 import {
 	activeNativeContract,
-	checkAntigravityAcpSessionUpdate,
 	checkAntigravityAcpUpdate,
 	inspectRuntimeSetup,
+	pendingReleaseNotice,
 	updateAntigravityAcpRuntime,
 } from "../src/acp/setup.js";
 import {
@@ -301,30 +301,24 @@ export function registerAntigravityAcp(
 	};
 	pi.registerCommand("antigravity-acp", commandDefinition);
 
-	pi.on("session_start", async (_event, ctx) => {
+	let updateCheck: NodeJS.Immediate | undefined;
+	pi.on("session_start", (_event, ctx) => {
 		const mode = loadConfig().runtimeUpdates;
-		try {
-			const status = await checkAntigravityAcpSessionUpdate(mode, shared.announcedReleases);
-			if (!status) return;
-			if (status.pendingNotice) ctx.ui.notify(status.pendingNotice, "warning");
-			if (mode !== "notify") return;
-			const { update } = status;
-			if (update.approvalPending) {
-				ctx.ui.notify(
-					`Antigravity ACP ${update.latestVersion} is published but is still awaiting a signed runtime manifest.`,
-					"warning",
-				);
-			} else if (update.updateAvailable) {
-				ctx.ui.notify(
-					update.managed
-						? `Antigravity ACP ${update.approvedVersion} is available. Run /antigravity-acp update.`
-						: `Antigravity ACP ${update.approvedVersion} is available, but the selected external runtime must be updated manually.`,
-					"info",
-				);
+		// The check can hash the installed CLI synchronously before it requests the manifest.
+		const check = setImmediate(async () => {
+			try {
+				const update = await checkAntigravityAcpUpdate();
+				if (updateCheck !== check) return;
+				const notice = pendingReleaseNotice(update, shared.announcedReleases);
+				if (notice) ctx.ui.notify(notice, "warning");
+				if (mode === "notify" && update.updateAvailable) {
+					ctx.ui.notify(`Antigravity ACP ${update.approvedVersion} is available. Run /antigravity-acp update.`, "info");
+				}
+			} catch {
+				// An unavailable update service must not interrupt the session.
 			}
-		} catch {
-			// Update checks are advisory and must not interrupt Pi startup.
-		}
+		});
+		updateCheck = check;
 	});
 
 	pi.on("session_start", (event, ctx) => {
@@ -347,6 +341,8 @@ export function registerAntigravityAcp(
 	pi.on("session_compact", (_event, ctx) => runtime.retirePiSelection(ctx.sessionManager.getSessionId()));
 
 	pi.on("session_shutdown", async (event, ctx) => {
+		clearImmediate(updateCheck);
+		updateCheck = undefined;
 		// Capture identity before awaiting: an in-memory fork reuses this manager for the child.
 		const manager = ctx.sessionManager;
 		const piSessionId = manager.getSessionId();

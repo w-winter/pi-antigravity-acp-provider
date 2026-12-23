@@ -2,9 +2,11 @@ import { normalizeContext, type Context, type Model } from "@earendil-works/pi-a
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { testHistory, type TestHistory } from "./helpers/native-history.js";
+import { useQualifiedPlatform } from "./helpers/qualified-cli.js";
 import { AntigravityAcpConnection } from "../src/acp/connection.js";
 import { AntigravityAcpError } from "../src/acp/errors.js";
 import type { AntigravityQuotaSnapshot } from "../src/acp/usage-quota.js";
@@ -282,6 +284,49 @@ describe("extension entry point", () => {
 		expect(loadConfig()).toEqual({ permissions: "auto_edit", runtimeUpdates: "notify", toolActivity: "off", nativeTools: "preferMcp" });
 	});
 
+	it.each(["active", "reload", "quit", "offline"])("starts Pi before the release check finishes (%s)", async (outcome) => {
+		const { pi, ctx } = await load("notify");
+		const { saveRuntimeUpdateMode } = await import("../src/config.js");
+		saveRuntimeUpdateMode("notify");
+		const restorePlatform = useQualifiedPlatform();
+		let finishCheck!: () => void;
+		const waiting = new Promise<void>((resolve) => { finishCheck = resolve; });
+		const fetchMock = vi.fn<typeof fetch>(async () => {
+			await waiting;
+			if (outcome === "offline") throw new Error("offline");
+			return Response.json({
+				version: "99.0.0", url: "https://storage.googleapis.com/antigravity-public/waiting.tar.gz", sha512: "a".repeat(128),
+			});
+		});
+		vi.stubGlobal("fetch", fetchMock);
+		const startup = pi.emit("session_start", { reason: "startup" }, ctx);
+		try {
+			expect(await Promise.race([startup.then(() => "ready"), setImmediate("pending")])).toBe("ready");
+			await setImmediate();
+			expect(fetchMock).toHaveBeenCalledOnce();
+			if (outcome === "reload" || outcome === "quit") {
+				await pi.emit("session_shutdown", { reason: outcome }, ctx);
+				loaded.pop();
+			}
+			finishCheck();
+			await setImmediate();
+			if (outcome === "active") {
+				expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("/antigravity-acp update"), "info");
+			} else {
+				expect(ctx.ui.notify).not.toHaveBeenCalled();
+			}
+			if (outcome === "reload") {
+				const next = await load("next");
+				await next.pi.emit("session_start", { reason: "reload" }, next.ctx);
+				await vi.waitFor(() => expect(next.ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("99.0.0"), "warning"));
+			}
+		} finally {
+			finishCheck();
+			await startup;
+			restorePlatform();
+		}
+	});
+
 	it("warns once about each unqualified CLI release across update modes and reports it in doctor", async () => {
 		const platform = process.platform;
 		const arch = process.arch;
@@ -294,17 +339,18 @@ describe("extension entry point", () => {
 		try {
 			const first = await load("automatic");
 			await first.pi.emit("session_start", {}, first.ctx);
-			expect(first.ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("99.0.0 is available but awaits"), "warning");
+			await vi.waitFor(() => expect(first.ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("99.0.0 is available but awaits"), "warning"));
 			const manual = await load("manual");
 			const { saveRuntimeUpdateMode } = await import("../src/config.js");
 			const { checkAntigravityAcpUpdate } = await import("../src/acp/setup.js");
 			saveRuntimeUpdateMode("manual");
 			await manual.pi.emit("session_start", {}, manual.ctx);
+			await setImmediate();
 			expect(manual.ctx.ui.notify).not.toHaveBeenCalled();
 			waitingVersion = "99.0.1";
 			await checkAntigravityAcpUpdate(true);
 			await manual.pi.emit("session_start", {}, manual.ctx);
-			expect(manual.ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("99.0.1 is available but awaits"), "warning");
+			await vi.waitFor(() => expect(manual.ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("99.0.1 is available but awaits"), "warning"));
 			// SAFETY: the fake context supplies every field the doctor command reads.
 			await manual.pi.commands.get("antigravity-acp")!.handler("doctor", manual.ctx as never);
 			expect(manual.ctx.ui.notify.mock.calls.at(-1)?.[0]).toContain("pending=99.0.1");

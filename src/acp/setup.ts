@@ -94,19 +94,12 @@ export async function checkAntigravityAcpUpdate(force = false): Promise<RuntimeU
 	return status;
 }
 
-/** Report each pending release once using the caller's process-wide set. */
-export async function checkAntigravityAcpSessionUpdate(_mode: RuntimeUpdateMode, announced: Set<string>): Promise<{
-	update: RuntimeUpdateStatus;
-	pendingNotice?: string;
-}> {
-	const update = await checkAntigravityAcpUpdate();
+/** Mark a pending release as announced and return its notice once per Pi process. */
+export function pendingReleaseNotice(update: RuntimeUpdateStatus, announced: Set<string>): string | undefined {
 	const { pendingVersion, approvedVersion } = update;
-	if (!pendingVersion || announced.has(pendingVersion)) return { update };
+	if (!pendingVersion || announced.has(pendingVersion)) return undefined;
 	announced.add(pendingVersion);
-	return {
-		update,
-		pendingNotice: `Antigravity CLI ${pendingVersion} is available but awaits local qualification. The approved release is ${approvedVersion}.`,
-	};
+	return `Antigravity CLI ${pendingVersion} is available but awaits local qualification. The approved release is ${approvedVersion}.`;
 }
 
 function installedLaunch(): AntigravityLaunch | undefined {

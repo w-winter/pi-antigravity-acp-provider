@@ -4,9 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { QUALIFIED_CLI_RELEASE } from "../src/acp/cli-runtime.js";
 import {
-	checkAntigravityAcpSessionUpdate,
 	checkAntigravityAcpUpdate,
 	ensureAntigravityAcpReady,
+	pendingReleaseNotice,
 	updateAntigravityAcpRuntime,
 } from "../src/acp/setup.js";
 import { installQualifiedCli, pinFixtureDigests, sha256, useQualifiedPlatform, useTemporaryHome } from "./helpers/qualified-cli.js";
@@ -61,15 +61,13 @@ describe("CLI updates through the provider facade", () => {
 		expect(fetchMock.mock.calls.some(([url]) => url === QUALIFIED_CLI_RELEASE.archiveUrl)).toBe(false);
 	});
 
-	it("reports each pending version once per Pi process across update modes", async () => {
+	it("reports each pending version once per Pi process", async () => {
 		installQualifiedCli(home, fixture);
 		const announced = new Set<string>();
-		const first = await checkAntigravityAcpSessionUpdate("automatic", announced);
-		expect(first.pendingNotice).toMatch(/1\.6\.3.*qualification/);
-		expect((await checkAntigravityAcpSessionUpdate("notify", announced)).pendingNotice).toBeUndefined();
+		expect(pendingReleaseNotice(await checkAntigravityAcpUpdate(), announced)).toMatch(/1\.6\.3.*qualification/);
+		expect(pendingReleaseNotice(await checkAntigravityAcpUpdate(), announced)).toBeUndefined();
 		latestVersion = "1.6.4";
-		await checkAntigravityAcpUpdate(true);
-		expect((await checkAntigravityAcpSessionUpdate("manual", announced)).pendingNotice).toMatch(/1\.6\.4/);
+		expect(pendingReleaseNotice(await checkAntigravityAcpUpdate(true), announced)).toMatch(/1\.6\.4/);
 		expect([...announced]).toEqual(["1.6.3", "1.6.4"]);
 	});
 
@@ -79,7 +77,7 @@ describe("CLI updates through the provider facade", () => {
 			version: QUALIFIED_CLI_RELEASE.version, url: QUALIFIED_CLI_RELEASE.archiveUrl, sha512: QUALIFIED_CLI_RELEASE.archiveSha512,
 		}));
 		const announced = new Set<string>();
-		expect((await checkAntigravityAcpSessionUpdate("notify", announced)).pendingNotice).toBeUndefined();
+		expect(pendingReleaseNotice(await checkAntigravityAcpUpdate(), announced)).toBeUndefined();
 		expect(announced.size).toBe(0);
 	});
 
