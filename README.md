@@ -79,7 +79,9 @@ The provider uses `agy` 1.6.2 on Apple silicon macOS. After a runtime upgrade, t
 
 The provider gives Pi a **766,000-token context window** and sets `AGY_CLI_AUTO_COMPACT_OVERRIDE=786432` for its own `agy acp` processes. This leaves Pi about 20,000 tokens to account for estimation errors and compact first. The provider sets this value regardless of your shell settings. You can configure standalone `agy` separately.
 
-Pi decides whether to compact only before your next prompt and after the model finishes answering one, so a long series of tool calls could reach Antigravity's limit before Pi checks. The provider checks every prompt and every set of tool results before sending them. It adds an estimate of the new content to Antigravity's own token count for the history that the conversation already holds. When the total would pass 766,000 tokens, the request fails with a context-overflow error, and Pi compacts and retries. The conversation then continues from Pi's summary, or your compaction extension's, rather than Antigravity's. The estimate counts one token per three bytes of text. It can overestimate prose and underestimate dense strings of digits. Antigravity has no count yet for messages added to a rebuilt conversation, so the provider estimates those the same way. A rebuilt conversation can therefore compact somewhat sooner than one that Antigravity has already counted.
+Pi can compact between a tool call and the model's next reply. When that happens, the provider cancels the waiting Antigravity prompt and continues from Pi's summary and the messages Pi kept, including any completed tool results.
+
+The provider also checks every prompt and every set of tool results before sending them. It adds an estimate of the new content to Antigravity's own token count for the history that the conversation already holds. When the total would pass 766,000 tokens, the request fails with a context-overflow error, and Pi compacts and retries. The conversation then continues from Pi's summary, or your compaction extension's, rather than Antigravity's. The estimate counts one token per three bytes of text. It can overestimate prose and underestimate dense strings of digits. Antigravity has no count yet for messages added to a rebuilt conversation, so the provider estimates those the same way. A rebuilt conversation can therefore compact somewhat sooner than one that Antigravity has already counted.
 
 Antigravity can also cut off the end of a single user message. In a separate test, `agy acp` 1.5.30 kept 191,985 bytes of a 220,000-byte message. Pi's session instructions also take space when they accompany your request. For long inputs, save the text to a file and ask the model to read it in sections.
 
@@ -239,7 +241,7 @@ This launches a full coding agent with your OS privileges. **The default `yolo` 
 
 ## Differences from upstream
 
-This comparison uses [upstream `pi-antigravity-acp-provider` at `15bf1a6`](https://github.com/zacbemis/pi-antigravity-acp-provider/tree/15bf1a6562257690e486736d44cec57a60aa6cb3) as its reference. The authenticated MCP bridge for Pi's tools, the permission broker and its scoping to Antigravity turns, the quota event API, error diagnostics, per-model thinking levels, subcommand autocomplete and the SSH login relay are present in both. The fork took several of them from upstream.
+This comparison uses [upstream `pi-antigravity-acp-provider` at `91ec299`](https://github.com/zacbemis/pi-antigravity-acp-provider/tree/91ec2994cbf7de6d0140ce8f5f1f0604a0b98adf) as its reference. The authenticated MCP bridge for Pi's tools, the permission broker and its scoping to Antigravity turns, the quota event API, error diagnostics, per-model thinking levels, subcommand autocomplete and the SSH login relay are present in both. The fork took several of them from upstream.
 
 ### Runtime and sign-in
 
@@ -251,6 +253,7 @@ This comparison uses [upstream `pi-antigravity-acp-provider` at `15bf1a6`](https
 
 - Continues Pi forks, `/tree` branches, compaction and reopened sessions from Antigravity's own conversation records: it resumes a conversation whose records match the selected history exactly, or copies the longest matching part and imports the rest as structured messages, tool calls and results. When the selected history no longer matches its saved session, upstream starts a new session and replays Pi's history as text within a 180,000-byte prompt budget, trimming history that does not fit.
 - Never runs historical tool calls again, and keeps each branch's conversation unchanged when another branch is rebuilt.
+- If Pi compacts while Antigravity waits for a tool result, the fork rebuilds the conversation before the next reply. [Upstream](https://github.com/zacbemis/pi-antigravity-acp-provider/pull/177) lets the waiting prompt finish, omits its outdated token count and rebuilds on the following request.
 
 ### Context window
 

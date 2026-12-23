@@ -123,6 +123,40 @@ describe("session branching", () => {
 		expect((await runtime.snapshot()).processes[0]?.sessionId).toBe(original?.nativeSessionId);
 	});
 
+	it("rebuilds from Pi's summary and completed tool result before continuing, then reopens that conversation", async () => {
+		const { runtime, history } = setup();
+		const id = "compact-tool";
+		register(runtime, { piSessionId: id });
+		const earlier = user("earlier context");
+		const first = await turn(runtime, [earlier], id);
+		const slice = await turn(runtime, [earlier, first, user("use bridge usage", 2)], id);
+		const call = slice.content.find((block) => block.type === "toolCall");
+		if (!call) throw new Error("missing tool call");
+		const compacted: Context["messages"] = [
+			user("Summary of the earlier context"), slice,
+			{ role: "toolResult", toolCallId: call.id, toolName: call.name, content: [{ type: "text", text: "completed" }], isError: false, timestamp: 3 },
+		];
+
+		runtime.retirePiSelection(id);
+		const reply = await turn(runtime, compacted, id);
+		expect(reply.stopReason).toBe("stop");
+		// The fake agent reports the same usage for fresh prompts and different usage for a resumed tool call.
+		expect(reply.usage.input).toBeGreaterThan(0);
+		expect(reply.usage.totalTokens).toBe(first.usage.totalTokens);
+		expect(history.native.materialized).toMatchObject([{ prefix: undefined, records: [
+			{ kind: "user", texts: ["Summary of the earlier context"] },
+			{ kind: "assistant", calls: [{ id: call.id }] },
+			{ kind: "result", call: { id: call.id }, text: "completed" },
+		] }]);
+		await runtime.close();
+
+		const reopened = setup(history).runtime;
+		register(reopened, { piSessionId: id });
+		const next = await turn(reopened, [...compacted, reply, user("next", 4)], id);
+		expect(next.stopReason).toBe("stop");
+		expect((await reopened.snapshot()).processes[0]?.sessionId).toBe(history.native.materialized[0]!.destinationId);
+	});
+
 	it("does not resume native records written after the last verified reply when a prompt was aborted", async () => {
 		const { runtime, history } = setup();
 		register(runtime, { piSessionId: "abort" });
