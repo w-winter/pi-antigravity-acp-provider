@@ -217,6 +217,19 @@ describe("session branching", () => {
 		expect(history.native.materialized[0]?.prefix?.sourceId).toBe(original?.nativeSessionId);
 	});
 
+	it("copies an exact tip with expired upload paths instead of resuming it in place", async () => {
+		const { runtime, history } = setup();
+		const question = user("with media");
+		const reply = await turn(runtime, [question], "media");
+		await runtime.close();
+		const original = history.catalog.generations()[0]!;
+		const restarted = setup(history).runtime;
+		vi.spyOn(history.native, "needsUploadRelocation").mockReturnValueOnce(true);
+		const next = await turn(restarted, [question, reply, user("what did you hear?")], "media");
+		expect(next.stopReason).toBe("stop");
+		expect(history.native.materialized).toMatchObject([{ prefix: { sourceId: original.nativeSessionId }, records: [] }]);
+	});
+
 	it("resumes the same conversation after a runtime restart when the selected history is its verified tip", async () => {
 		const history = testHistory();
 		const first = setup(history);

@@ -297,6 +297,61 @@ describe("native history store", () => {
 		expect(text(rows(native, child).steps[1]!.step_payload, [FIELD.step.generic, FIELD.generic.result, FIELD.genericResult.fullOutputUri])).toEqual([pathToFileURL(copied).href]);
 	});
 
+	it("relocates only selected uploads through expired home aliases, including both native path fields", async () => {
+		const native = store();
+		const parent = randomUUID();
+		const child = randomUUID();
+		const dir = path.join(native.directory, "brain", parent, ".user_uploaded");
+		const alias = path.join(os.tmpdir(), "pi-antigravity-home-expired", path.basename(native.directory), "brain", parent, ".user_uploaded");
+		const source = path.join(alias, "clip.mp4");
+		const later = path.join(alias, "later.wav");
+		await native.materialize({ destinationId: parent, cwd: "/work", prefix: undefined, records: [
+			userRecord(source), replyRecord("done"), userRecord("later"),
+		] });
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(path.join(dir, "clip.mp4"), "clip bytes");
+		fs.writeFileSync(path.join(dir, "later.wav"), "later bytes");
+		const file = path.join(native.conversations, parent + ".db");
+		const db = new DatabaseSync(file);
+		try {
+			const media = (name: string) => new ProtoWriter().string(5, name).string(25, name).finish();
+			for (const [idx, name] of [[0, source], [2, later]] as const) {
+				const step = bytes(db.prepare("SELECT step_payload FROM steps WHERE idx = ?").get(idx)?.step_payload);
+				const edited = rewriteFields(step, { 19: true }, (_, value) =>
+					Buffer.concat([value, new ProtoWriter().bytes(9, media(name)).finish()]));
+				db.prepare("UPDATE steps SET step_payload = ? WHERE idx = ?").run(edited, idx);
+			}
+			const message = new ProtoWriter().string(3, source).bytes(19, media(source)).finish();
+			const chat = new ProtoWriter().bytes(2, message).finish();
+			db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (0, ?)").run(new ProtoWriter().bytes(1, chat).finish());
+		} finally { db.close(); }
+		const before = fileHash(file);
+		expect(native.needsUploadRelocation(parent)).toBe(true);
+		expect((await native.inspectSource(parent)).copyLimit).toBe(3);
+		await native.materialize({ destinationId: child, cwd: "/work",
+			prefix: { sourceId: parent, boundary: { steps: 2, generators: 1, executors: 0 } }, records: [] });
+		expect(fileHash(file)).toBe(before);
+		const childDir = path.join(native.directory, "brain", child, ".user_uploaded");
+		expect(fs.readdirSync(childDir)).toEqual(["clip.mp4"]);
+		const target = path.join(childDir, "clip.mp4");
+		const payload = rows(native, child).steps[0]!.step_payload;
+		expect(text(payload, [19, 2])).toEqual([source]);
+		const copy = new DatabaseSync(path.join(native.conversations, child + ".db"), { readOnly: true });
+		try {
+			const generation = copy.prepare("SELECT data FROM gen_metadata").get()?.data;
+			expect(text(generation, [1, 2, 3])).toEqual([source]);
+			for (const field of [5, 25]) {
+				expect(text(payload, [19, 9, field])).toEqual([target]);
+				expect(text(generation, [1, 2, 19, field])).toEqual([target]);
+			}
+		} finally { copy.close(); }
+		fs.renameSync(path.join(dir, "clip.mp4"), path.join(dir, "moved.mp4"));
+		expect(fs.readFileSync(target, "utf8")).toBe("clip bytes");
+		expect(native.needsUploadRelocation(child)).toBe(false);
+		expect((await native.inspectSource(parent)).copyLimit).toBe(0);
+		expect((await native.inspectSource(child)).copyLimit).toBe(2);
+	});
+
 	it("stops copies before the first subagent spawn, whose conversation the source shares", async () => {
 		const native = store();
 		const parent = randomUUID();

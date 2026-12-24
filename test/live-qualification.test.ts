@@ -484,6 +484,32 @@ describe.skipIf(!enabled)("live session branching", () => {
 		expect(generations("large-child")[0]?.source?.receiptCount).toBe(shared.length);
 	}, 600_000);
 
+	it("copies an uploaded image after its original process exits and asks about it only in the child", async () => {
+		const parent = runtime();
+		register(parent, "upload-parent");
+		const image = solidPng([220, 20, 20]);
+		const request = user([{ type: "text", text: "Save this for later. Reply only OK, without describing the image." },
+			{ type: "image", mimeType: "image/png", data: image }]);
+		const saved = await send(parent, "upload-parent", "upload", [request]);
+		expect(saved.stopReason).toBe("stop");
+		expect(text(saved)).not.toMatch(/red/iu);
+		await parent.close();
+
+		const child = runtime();
+		register(child, "upload-child", "upload-parent");
+		const reply = await send(child, "upload-child", "fork with image", [
+			request, saved, user("Without using tools, name the color of the original image."),
+		]);
+		const generation = generations("upload-child")[0]!;
+		expect(generation.source).toEqual({ nativeSessionId: generations("upload-parent")[0]!.nativeSessionId, receiptCount: 2 });
+		const directory = path.join(store.directory, "brain", generation.nativeSessionId, ".user_uploaded");
+		const files = fs.readdirSync(directory);
+		expect(files).toHaveLength(1);
+		expect(fs.readFileSync(path.join(directory, files[0]!)).equals(Buffer.from(image, "base64"))).toBe(true);
+		expect(reply.stopReason).toBe("stop");
+		expect(text(reply)).toMatch(/red/iu);
+	}, 600_000);
+
 	it("imports compacted, foreign, image and interrupted parallel history that the backend accepts", async () => {
 		const target = runtime();
 		register(target, "live-import");

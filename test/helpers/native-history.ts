@@ -39,6 +39,10 @@ export class FakeNativeHistory implements NativeHistoryBackend {
 		this.boundaries.set(id, { ...boundary, steps: boundary.steps + steps });
 	}
 
+	needsUploadRelocation(): boolean {
+		return false;
+	}
+
 	async inspectSource(id: string): Promise<SourceInspection> {
 		const boundary = this.counts(id);
 		return { boundary, copyLimit: boundary.steps };

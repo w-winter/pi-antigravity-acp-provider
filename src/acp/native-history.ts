@@ -73,8 +73,14 @@ export interface MaterializeRequest {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+const UPLOAD_PATHS: FieldTree = { [FIELD.media.uploadPath]: true, [FIELD.media.alternateUploadPath]: true };
+const USER_UPLOADS: FieldTree = { [FIELD.step.userInput]: { [FIELD.userInput.media]: UPLOAD_PATHS } };
+const GENERATOR_UPLOADS: FieldTree = {
+	[FIELD.generatorMetadata.chatModel]: { [FIELD.chatModelMetadata.messages]: { [FIELD.chatMessage.media]: UPLOAD_PATHS } },
+};
 /** Identity fields a copy rewrites, and file references into the source's artifact directory it relocates. */
 const STEP_IDENTITY: FieldTree = {
+	...USER_UPLOADS,
 	[FIELD.step.metadata]: { [FIELD.stepMetadata.sourceTrajectoryStepInfo]: { [FIELD.sourceTrajectoryStepInfo.trajectoryId]: true, [FIELD.sourceTrajectoryStepInfo.cascadeId]: true } },
 	[FIELD.step.mcpTool]: { [FIELD.mcpTool.resultUri]: true },
 	[FIELD.step.viewFile]: { [FIELD.viewFile.absolutePathUri]: true },
@@ -139,6 +145,22 @@ export class NativeHistoryStore {
 		} finally {
 			db.close();
 		}
+	}
+
+	/** agy omits file-backed media on resume if the previous supervisor's temporary home is gone. */
+	needsUploadRelocation(id: string): boolean {
+		const db = this.openSource(id);
+		try {
+			const rows = db.prepare("SELECT step_payload FROM steps WHERE step_type = ? AND instr(step_payload, '.user_uploaded') > 0");
+			const source = path.join(this.brain, id);
+			for (const row of rows.iterate(STEP_TYPE.userInput)) {
+				for (const { value } of collectFields(blob(row.step_payload), USER_UPLOADS)) {
+					const file = Buffer.from(value).toString();
+					if (path.dirname(file) !== path.join(source, ".user_uploaded") || !brainRelative(file, source, true)) return true;
+				}
+			}
+			return false;
+		} finally { db.close(); }
 	}
 
 	/** Consistent read-only inspection; native processes may still be writing the source. */
@@ -237,12 +259,21 @@ export class NativeHistoryStore {
 			const meta = db.prepare("UPDATE trajectory_meta SET trajectory_id = ?, cascade_id = ? WHERE trajectory_id = ? AND cascade_id = ?")
 				.run(id, id, identity.trajectoryId, identity.cascadeId);
 			if (meta.changes !== 1) throw new AntigravityAcpError("history_unsupported", "Native source has an unexpected trajectory identity");
-			const relocate = this.identityRewrite(identity, id);
+			const uploads = new Map<string, Buffer>();
+			const relocate = this.identityRewrite(identity, id, uploads);
 			const update = db.prepare("UPDATE steps SET metadata = ?, step_payload = ? WHERE idx = ?");
 			for (const row of db.prepare("SELECT idx, metadata, step_payload FROM steps ORDER BY idx").all()) {
 				const metadata = row.metadata instanceof Uint8Array ? rewriteFields(row.metadata, METADATA_IDENTITY, relocate) : row.metadata;
 				const payload = rewriteFields(blob(row.step_payload), STEP_IDENTITY, relocate);
 				update.run(metadata ?? null, payload, Number(row.idx));
+			}
+			if (uploads.size) {
+				const updateGenerator = db.prepare("UPDATE gen_metadata SET data = ? WHERE idx = ?");
+				for (const row of db.prepare("SELECT idx, data FROM gen_metadata WHERE instr(data, '.user_uploaded') > 0").all()) {
+					const data = blob(row.data);
+					const rewritten = rewriteFields(data, GENERATOR_UPLOADS, (_, value) => uploads.get(Buffer.from(value).toString()));
+					if (rewritten !== data) updateGenerator.run(rewritten, Number(row.idx));
+				}
 			}
 			for (const row of db.prepare("SELECT id, data FROM trajectory_metadata_blob").all()) {
 				db.prepare("UPDATE trajectory_metadata_blob SET data = ? WHERE id = ?")
@@ -262,14 +293,16 @@ export class NativeHistoryStore {
 	}
 
 	/** Rewrites typed identity fields and copies referenced artifact files into the destination's own directory. */
-	private identityRewrite(identity: SourceIdentity, id: string) {
+	private identityRewrite(identity: SourceIdentity, id: string, uploads: Map<string, Buffer>) {
 		const sourceBytes = [Buffer.from(identity.trajectoryId), Buffer.from(identity.cascadeId)];
 		const sourceBrain = path.join(this.brain, identity.cascadeId);
 		// The destination directory is new, so a file already present was copied for an earlier step.
 		const copied = new Set<string>();
 		return (fieldPath: readonly number[], value: Uint8Array): Uint8Array | undefined => {
-			if (isFileReference(fieldPath)) {
-				const relative = brainRelative(Buffer.from(value).toString("utf8"), sourceBrain);
+			const upload = fieldPath[0] === FIELD.step.userInput;
+			if (upload || isFileReference(fieldPath)) {
+				const reference = Buffer.from(value).toString("utf8");
+				const relative = brainRelative(reference, sourceBrain, upload);
 				if (relative === undefined) return undefined;
 				const target = path.join(this.brain, id, relative);
 				if (!copied.has(relative)) {
@@ -277,7 +310,10 @@ export class NativeHistoryStore {
 					fs.copyFileSync(path.join(sourceBrain, relative), target, fs.constants.COPYFILE_EXCL);
 					copied.add(relative);
 				}
-				return Buffer.from(pathToFileURL(target).href);
+				if (!upload) return Buffer.from(pathToFileURL(target).href);
+				const relocated = Buffer.from(target);
+				uploads.set(reference, relocated);
+				return relocated;
 			}
 			return sourceBytes.some((bytes) => Buffer.from(value).equals(bytes)) ? Buffer.from(id) : undefined;
 		};
@@ -327,9 +363,10 @@ function copyLimit(db: DatabaseSync, identity: SourceIdentity | undefined, brain
 	if (!identity || nested) return 0;
 	const sourceBrain = path.join(brain, identity.cascadeId);
 	const relocate = (fieldPath: readonly number[], value: Uint8Array): Uint8Array | undefined => {
-		if (isFileReference(fieldPath)) {
-			const relative = brainRelative(Buffer.from(value).toString("utf8"), sourceBrain);
-			return relative !== undefined && regularFile(path.join(sourceBrain, relative)) ? Buffer.from("relocated") : undefined;
+		const upload = fieldPath[0] === FIELD.step.userInput;
+		if (upload || isFileReference(fieldPath)) {
+			const relative = brainRelative(Buffer.from(value).toString("utf8"), sourceBrain, upload);
+			return relative !== undefined ? Buffer.from("relocated") : undefined;
 		}
 		const text = Buffer.from(value).toString("utf8");
 		return text === identity.trajectoryId || text === identity.cascadeId ? Buffer.from("relocated") : undefined;
@@ -405,21 +442,28 @@ function containsIdentity(bytes: Uint8Array, id: string): boolean {
 	return buffer.includes(id) || buffer.includes(id.replaceAll("-", ""));
 }
 
-/** Path of a local file URI relative to the source's artifact directory, if it lies inside it. */
-function brainRelative(uri: string, sourceBrain: string): string | undefined {
-	if (!URL.canParse(uri)) return undefined;
-	const url = new URL(uri);
-	if (url.protocol !== "file:" || url.host !== "") return undefined;
-	const file = fileURLToPath(url);
-	// Runtime file URIs can name the supervisor's temporary symlink view of this same store.
+function artifactPath(reference: string, upload: boolean): string | undefined {
+	if (upload) return path.isAbsolute(reference) && path.normalize(reference) === reference ? reference : undefined;
+	if (!URL.canParse(reference)) return undefined;
+	const url = new URL(reference);
+	return url.protocol === "file:" && !url.host ? fileURLToPath(url) : undefined;
+}
+
+/** Uploads use absolute paths; other artifacts use file URIs. Both can name an expired supervisor home. */
+function brainRelative(reference: string, sourceBrain: string, upload: boolean): string | undefined {
+	const file = artifactPath(reference, upload);
+	if (!file) return undefined;
 	const namespace = path.join(path.basename(path.dirname(path.dirname(sourceBrain))), "brain", path.basename(sourceBrain)) + path.sep;
 	const marker = path.sep + namespace;
 	const at = file.lastIndexOf(marker);
 	if (at === -1) return undefined;
 	const relative = file.slice(at + marker.length);
 	if (!relative || path.isAbsolute(relative) || relative.startsWith("..")) return undefined;
+	if (upload && path.dirname(relative) !== ".user_uploaded") return undefined;
 	try {
-		const actual = fs.realpathSync(path.join(sourceBrain, relative));
+		const local = path.join(sourceBrain, relative);
+		if (!regularFile(local)) return undefined;
+		const actual = fs.realpathSync(local);
 		const root = fs.realpathSync(sourceBrain);
 		const resolved = path.relative(root, actual);
 		if (resolved.startsWith("..") || path.isAbsolute(resolved)) return undefined;

@@ -45,6 +45,7 @@ export type RuntimeIdentity =
 export interface NativeHistoryBackend {
 	identity(): RuntimeIdentity;
 	counts(nativeSessionId: string): NativeBoundary;
+	needsUploadRelocation(nativeSessionId: string): boolean;
 	inspectSource(nativeSessionId: string): Promise<SourceInspection>;
 	materialize(request: MaterializeRequest, policy: NativeSessionPolicy, signal?: AbortSignal): Promise<void>;
 	discard(nativeSessionId: string): void;
@@ -71,6 +72,7 @@ export function createNativeHistoryBackend(
 				: { qualified: false, contractId: `unqualified:${contract.reason}`, reason: contract.reason };
 		},
 		counts: (id) => store.counts(id),
+		needsUploadRelocation: (id) => store.needsUploadRelocation(id),
 		inspectSource: (id) => store.inspectSource(id),
 		async materialize(request, policy, signal) {
 			// agy persists an agent configuration only for the private agent; its standard agent needs none.
@@ -326,6 +328,10 @@ export class HistorySync {
 			try {
 				if (!sameBoundary(this.history.native.counts(id), candidate.receipt.boundary)) {
 					reason = "tip-changed";
+					continue;
+				}
+				if (this.history.native.needsUploadRelocation(id)) {
+					reason = "upload-relocation";
 					continue;
 				}
 			} catch {
