@@ -9,14 +9,16 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 
 import type { AntigravityAcpConnection } from "./acp/connection.js";
+import type { WarmMiss } from "./acp/history-events.js";
 import { AntigravityAcpError } from "./acp/errors.js";
 import type { AntigravitySessionOptions } from "./acp/native-tools.js";
 import type { HttpMcpServer } from "./acp/process.js";
-import type { AcpNewSessionResponse, SessionState } from "./acp/session-state.js";
+import { sessionModes, type AcpNewSessionResponse, type SessionState } from "./acp/session-state.js";
 import type { NativeToolsMode, PermissionMode } from "./config.js";
 import { PERMISSION_RESULT_KIND, PERMISSION_TOOL_NAME } from "./constants.js";
+import type { HistoryClaims } from "./history.js";
 import type { ContinuationVerdict, GenerationState, TurnLedger } from "./history-sync.js";
-import { PiMcpBridge, planToolProjection, type PiToolInvocation, type ToolOmission } from "./mcp/bridge.js";
+import { PiMcpBridge, piToolFingerprint, planToolProjection, type PiToolInvocation, type ToolOmission } from "./mcp/bridge.js";
 import { adaptPromptToCapabilities, buildLivePrompt } from "./stream/context.js";
 import type { PiEventWriter } from "./stream/pi-events.js";
 
@@ -296,6 +298,23 @@ export function cancelPiTools(binding: Binding, reason: string): void {
 		pending.resolve({ content: [{ type: "text", text: reason }], isError: true });
 	}
 	binding.pendingTools.clear();
+}
+
+/** First failed condition for continuing the current process, independent of the model's token cache. */
+export function warmMiss(
+	binding: Binding, mode: PermissionMode, nativeTools: NativeToolsMode, tools: NonNullable<Context["tools"]>,
+	priorCount: number, claims: HistoryClaims, instructions: string,
+): WarmMiss | null {
+	if (isConnectionDead(binding.connection)) return "connection-closed";
+	if (binding.mode !== mode || sessionModes(binding.connection.getSessionState(binding.session.sessionId))?.currentModeId !== mode) return "permission-mode";
+	if (binding.nativeTools !== nativeTools) return "native-tools";
+	if (binding.toolFingerprint !== piToolFingerprint(tools)) return "tools";
+	if (binding.generation.dirty) return "unfinished-turn";
+	const { tip } = binding.generation;
+	if (tip.count !== priorCount) return "message-count";
+	if (tip.digest !== claims.digest(priorCount)) return "history-edited";
+	if (priorCount && tip.instructions !== instructions) return "instructions";
+	return null;
 }
 
 export function isConnectionDead(connection: AntigravityAcpConnection): boolean {

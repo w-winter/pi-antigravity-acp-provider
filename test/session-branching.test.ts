@@ -80,6 +80,34 @@ async function toolExchange(runtime: AntigravityRuntime, sessionId: string): Pro
 }
 
 describe("session branching", () => {
+	it("logs the native history decision and measured cache use for each turn, not each Pi tool slice", async () => {
+		const { runtime, history } = setup();
+		register(runtime, { piSessionId: "parent" });
+		const shared = await toolExchange(runtime, "parent");
+		const warm = await turn(runtime, [...shared, user("usage multi cached")], "parent");
+		expect(warm.usage.cacheRead).toBe(0); // Pi gets context size, not the aggregate over four inferences.
+		register(runtime, { piSessionId: "child", parentSessionFile: "/sessions/parent.jsonl" });
+		const child = await turn(runtime, [...shared, user("usage single net")], "child");
+		const edited = [user("private replacement"), child, user("usage set 115")];
+		const rebuilt = await turn(runtime, edited, "child");
+		await runtime.close();
+		const reopened = setup(history).runtime;
+		register(reopened, { piSessionId: "child" });
+		await turn(reopened, [...edited, rebuilt, user("usage multi")], "child");
+		const log = fs.readFileSync(path.join(history.root, "history-events.jsonl"), "utf8");
+		expect(log).not.toMatch(/private replacement|TOOL_OUTPUT|test-key|usage multi|\/sessions\//u);
+		const prompts = log.trim().split("\n").map(line => JSON.parse(line)).filter(event => event.stage === "prompt");
+		expect(prompts).toMatchObject([
+			{ history: "new", piSessionId: "parent", cacheRead: null },
+			{ history: "warm", inferences: 4, input: 356000, cacheRead: 720000, copiedMessages: 0, importedMessages: 0 },
+			{ history: "materialize", reason: "related-session", copiedMessages: 4, importedMessages: 0, input: 600, cacheRead: 400 },
+			{ history: "materialize", warmMiss: "message-count", copiedMessages: 0, importedMessages: 2, input: null, cacheRead: null },
+			{ history: "resume", piSessionId: "child", input: 1076000, cacheRead: 0 },
+		]);
+		expect(prompts[2].source).toBe(prompts[0].nativeSessionId);
+		expect(prompts[3].nativeSessionId).toBe(prompts[4].nativeSessionId);
+	});
+
 	it("forks after a completed tool turn by copying the parent's verified prefix into an independent child", async () => {
 		const { runtime, history } = setup();
 		register(runtime, { piSessionId: "parent" });

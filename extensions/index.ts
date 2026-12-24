@@ -355,7 +355,18 @@ export function registerAntigravityAcp(
 
 function formatHistoryEvents(status: HistoryEventStatus): string {
 	const latest = status.latest ? `${status.latest.stage} (${status.latest.level}) at ${status.latest.at}` : "none this process";
-	return `History events: latest=${latest}${status.writeError ? `; event log write failed: ${status.writeError}` : ""}`;
+	const event = `History events: latest=${latest}${status.writeError ? `; event log write failed: ${status.writeError}` : ""}`;
+	const prompt = status.latestPrompt;
+	if (!prompt) return event;
+	const { input, cacheRead, cacheWrite, history, reason, warmMiss, copiedMessages, importedMessages } = prompt;
+	const total = input === null || cacheRead === null ? 0 : input + cacheRead + (cacheWrite ?? 0);
+	const share = total && cacheRead !== null ? ` (${Math.round(100 * cacheRead / total)}%)` : "";
+	const route = [history, reason, warmMiss].filter(Boolean).join(", ");
+	return [
+		event,
+		`Last ACP turn this process (${prompt.model}): ${route}; ${copiedMessages} copied, ${importedMessages} imported; ` +
+			`${input ?? "unknown"} fresh, ${cacheRead ?? "unknown"} cached${share}`,
+	].join("\n");
 }
 
 function formatMetrics(metrics: {

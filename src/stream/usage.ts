@@ -13,6 +13,26 @@ export function emptyUsage(): Usage {
 	};
 }
 
+/** Pi checks input + cacheRead for overflow. Multiple inferences report only the last context size, not its cache split. */
+export function contextUsage(usage: Usage, used: number | undefined, inferences: number): Usage {
+	if (used === undefined) return usage;
+	if (inferences > 1) return { ...usage, input: used, cacheRead: 0, totalTokens: used };
+	// Older agy releases counted cache reads twice. Only correct a proven single-inference discrepancy.
+	const duplicate = inferences === 1 && used === usage.totalTokens + usage.cacheRead;
+	return { ...usage, totalTokens: duplicate ? usage.totalTokens : used };
+}
+
+/** Cache diagnostics use aggregate counters before Pi's context-size adjustment. */
+export function promptInputCounts(response: PromptResponse, usage: Usage) {
+	const tokens = asRecord(asRecord(asRecord(response._meta)?.quota)?.token_count);
+	const input = token(response.usage?.inputTokens) ?? token(tokens?.input_tokens);
+	return {
+		input: input === undefined ? null : usage.input,
+		cacheRead: token(response.usage?.cachedReadTokens) ?? null,
+		cacheWrite: token(response.usage?.cachedWriteTokens) ?? null,
+	};
+}
+
 export function usageFromPrompt(response: PromptResponse, model?: Model<string>): Usage {
 	const usage = emptyUsage();
 	const standard = asRecord(response.usage);

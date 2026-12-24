@@ -533,6 +533,10 @@ export class AntigravityAcpConnection {
 	}
 }
 
+function sumReported(a: number | null | undefined, b: number | null | undefined): number | null {
+	return a == null && b == null ? null : (a ?? 0) + (b ?? 0);
+}
+
 /** Each steering request reports only the tokens used since the previous request ended. */
 function combinePromptUsage(previous: PromptResponse, current: PromptResponse): PromptResponse {
 	const a = previous.usage;
@@ -543,8 +547,8 @@ function combinePromptUsage(previous: PromptResponse, current: PromptResponse): 
 		usage: {
 			inputTokens: a.inputTokens + b.inputTokens,
 			outputTokens: a.outputTokens + b.outputTokens,
-			cachedReadTokens: (a.cachedReadTokens ?? 0) + (b.cachedReadTokens ?? 0),
-			cachedWriteTokens: (a.cachedWriteTokens ?? 0) + (b.cachedWriteTokens ?? 0),
+			cachedReadTokens: sumReported(a.cachedReadTokens, b.cachedReadTokens),
+			cachedWriteTokens: sumReported(a.cachedWriteTokens, b.cachedWriteTokens),
 			thoughtTokens: (a.thoughtTokens ?? 0) + (b.thoughtTokens ?? 0),
 			totalTokens: a.totalTokens + b.totalTokens,
 		},

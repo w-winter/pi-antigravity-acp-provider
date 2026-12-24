@@ -12,11 +12,11 @@ import {
 
 import { AntigravityAcpConnection, type AntigravityConnectionOptions } from "./acp/connection.js";
 import { abortError, AntigravityAcpError } from "./acp/errors.js";
-import type { HistoryEventStatus } from "./acp/history-events.js";
+import type { HistoryEventStatus, PromptHistory } from "./acp/history-events.js";
 import type { WriterClaim } from "./acp/native-lease.js";
 import { accountExhaustedError, quotaExhaustion } from "./acp/quota.js";
 import { readCliUsage } from "./acp/usage-quota.js";
-import { NativeSessionCatalog, type HistoryOwner } from "./acp/session-store.js";
+import { NativeSessionCatalog, ownerPiSessionId, type HistoryOwner } from "./acp/session-store.js";
 import { sessionModels, sessionModes, type AcpNewSessionResponse, type SessionState } from "./acp/session-state.js";
 import { DEFAULT_BINDING_IDLE_MS, DEFAULT_MAX_BINDINGS } from "./constants.js";
 export { MANAGED_AUTH_MARKER, PERMISSION_RESULT_KIND, PERMISSION_TOOL_NAME } from "./constants.js";
@@ -36,7 +36,7 @@ import { resolveAcpModelId } from "./models.js";
 import { adaptPromptToCapabilities, buildContinuePrompt, buildLivePrompt, currentSystemInstructions } from "./stream/context.js";
 import { assertContextFits } from "./stream/context-budget.js";
 import { PiEventWriter } from "./stream/pi-events.js";
-import { usageFromPrompt } from "./stream/usage.js";
+import { contextUsage, promptInputCounts, usageFromPrompt } from "./stream/usage.js";
 import { RuntimeMetrics } from "./status.js";
 import {
 	abortTurn,
@@ -52,6 +52,7 @@ import {
 	requestPermission,
 	requestPiTool,
 	restoreSession,
+	warmMiss,
 	type Binding,
 	type PermissionView,
 	type ToolProjection,
@@ -406,7 +407,8 @@ export class AntigravityRuntime {
 				const input = partitionRequest(conversation);
 				const claims = new HistoryClaims(conversation);
 				const instructions = instructionsDigest(context, nativeTools);
-				binding = await this.bindingFor(key, persistent, acpModelId, nativeTools, options, writer, tools, input.prior, claims, instructions);
+				const selected = await this.bindingFor(key, persistent, acpModelId, nativeTools, options, writer, tools, input.prior, claims, instructions);
+				binding = selected.binding;
 				this.assertSessionEpoch(key, epoch, sessionEpoch);
 				binding.writer = writer;
 				if (binding.modelId !== acpModelId) {
@@ -471,22 +473,18 @@ export class AntigravityRuntime {
 				if (quota) {
 					throw accountExhaustedError(binding.modelId, quota.resetAt);
 				}
-				if (binding.contextUsed !== undefined) {
-					// Pi checks input + cacheRead for silent overflow, not totalTokens. For multiple inferences,
-					// only the latest context size is known, not its cache split; metrics above keep billed totals.
-					// Legacy agy can count cache reads twice in `used`; ACP 1.5.0 does not. Correct only
-					// a single inference whose reconciled prompt total proves that exact discrepancy.
-					// Never subtract aggregate cache reads from a multi-inference context update.
-					const contextUsed = binding.inferences === 1 && binding.contextUsed === usage.totalTokens + usage.cacheRead
-						? usage.totalTokens
-						: binding.contextUsed;
-					activeWriter.message.usage = {
-						...usage,
-						input: binding.inferences > 1 ? binding.contextUsed : usage.input,
-						cacheRead: binding.inferences > 1 ? 0 : usage.cacheRead,
-						totalTokens: contextUsed,
-					};
-				} else activeWriter.message.usage = usage;
+				const { record } = binding.generation;
+				const rebuilt = selected.route.history === "materialize";
+				const source = rebuilt ? record.source : null;
+				const copiedMessages = source?.receiptCount ?? 0;
+				this.sync.events.prompt({
+					...selected.route, persistent, model: binding.modelId, nativeSessionId: record.nativeSessionId,
+					piSessionId: ownerPiSessionId(record.owner) ?? null, priorMessages: input.prior.length,
+					source: source?.nativeSessionId ?? null, copiedMessages,
+					importedMessages: rebuilt ? input.prior.length - copiedMessages : 0,
+					inferences: binding.inferences, ...promptInputCounts(response, usage),
+				});
+				activeWriter.message.usage = contextUsage(usage, binding.contextUsed, binding.inferences);
 				activeWriter.message.rawStopReason = response.stopReason;
 				// A reply whose tool calls or permission never reached a continuation left native history diverged from Pi's.
 				const settled = binding.turn.slice === undefined && binding.pendingTools.size === 0 && binding.permission === undefined;
@@ -606,29 +604,21 @@ export class AntigravityRuntime {
 		prior: ConversationMessage[],
 		claims: HistoryClaims,
 		instructions: string,
-	): Promise<Binding> {
-		const priorCount = prior.length;
+	): Promise<{ binding: Binding; route: PromptHistory }> {
 		const existing = this.resolvedBinding(key);
+		const miss = existing ? warmMiss(existing, this.permissionMode, nativeTools, tools, prior.length, claims, instructions) : null;
 		if (existing) {
-			const tip = existing.generation.tip;
-			if (
-				!isConnectionDead(existing.connection) &&
-				existing.mode === this.permissionMode && this.confirmedMode(existing) === this.permissionMode &&
-				existing.nativeTools === nativeTools &&
-				existing.toolFingerprint === piToolFingerprint(tools) &&
-				!existing.generation.dirty &&
-				tip.count === priorCount && tip.digest === claims.digest(priorCount) &&
-				(priorCount === 0 || tip.instructions === instructions)
-			) {
+			if (!miss) {
 				this.touchBinding(existing);
-				return existing;
+				return { binding: existing, route: { history: "warm", reason: null, warmMiss: null } };
 			}
 			await this.dropBinding(key, existing);
 		}
 		const cwd = process.cwd();
 		const owner: HistoryOwner = persistent ? this.sync.ownerFor(options.sessionId!, cwd) : { kind: "api", sessionId: key, cwd };
 		const plan = await this.sync.plan({ owner, persistent, prior, claims, instructions, acpModelId });
-		return this.createBinding({ key, acpModelId, nativeTools, apiKey: options.apiKey, writer, tools, owner, persistent, plan, signal: options.signal });
+		const binding = await this.createBinding({ key, acpModelId, nativeTools, apiKey: options.apiKey, writer, tools, owner, persistent, plan, signal: options.signal });
+		return { binding, route: { history: plan.kind, reason: plan.kind === "materialize" ? plan.reason : null, warmMiss: miss } };
 	}
 
 	/** Cancels a parked prompt whose callbacks can no longer be delivered; its native records are never reused as-is. */

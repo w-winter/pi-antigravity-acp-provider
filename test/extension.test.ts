@@ -223,6 +223,15 @@ describe("extension entry point", () => {
 		expect(connections.every((connection) => !connection.process.alive)).toBe(true);
 	});
 
+	it("shows the latest prompt's native history path and cache read share separately from process totals", async () => {
+		const { pi, ctx } = await load("cache");
+		const first = await stream([user("usage single net")], "cache");
+		await stream([user("usage single net"), first, user("usage single net")], "cache");
+		// SAFETY: The status handler only calls the fixture's ui.notify method.
+		await pi.commands.get("antigravity-acp")!.handler("status", ctx as never);
+		expect(ctx.ui.notify.mock.calls.at(-1)![0]).toMatch(/warm.*600 fresh.*400 cached.*40%/u);
+	});
+
 	it("reports process token totals without counting reasoning twice", async () => {
 		const { pi, ctx } = await load("parent");
 		await stream([user("usage single")], "parent");

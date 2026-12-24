@@ -9,7 +9,7 @@ import { AntigravityAcpError } from "./acp/errors.js";
 import { AntigravityAcpConnection, type AntigravityConnectionOptions } from "./acp/connection.js";
 import { authenticateForCredential } from "./account.js";
 import type { NativeToolsMode, PermissionMode } from "./config.js";
-import { HistoryEventLog } from "./acp/history-events.js";
+import { HistoryEventLog, type RebuildReason } from "./acp/history-events.js";
 import { NativeWriterClaims, type WriterClaim } from "./acp/native-lease.js";
 import {
 	NativeHistoryStore,
@@ -145,7 +145,7 @@ export interface TurnLedger {
 export type RestorePlan =
 	| { kind: "new" }
 	| { kind: "resume"; record: GenerationRecord; tip: HistoryReceipt; claim: WriterClaim }
-	| { kind: "materialize"; record: GenerationRecord; tip: HistoryReceipt; claim: WriterClaim; request: MaterializeRequest; diagnostic: string | undefined };
+	| { kind: "materialize"; reason: RebuildReason; record: GenerationRecord; tip: HistoryReceipt; claim: WriterClaim; request: MaterializeRequest; diagnostic: string | undefined };
 
 export interface PlanInput {
 	owner: HistoryOwner;
@@ -206,7 +206,7 @@ export class HistorySync {
 		const identity = this.history.native.identity();
 		const candidates = input.persistent ? this.candidates(owner, identity.contractId, input) : [];
 		const exact = this.exactOwnedTip(candidates, prior.length);
-		if (exact) return exact;
+		if (exact.kind === "resume") return exact;
 		if (!identity.qualified) {
 			throw new AntigravityAcpError("history_unsupported", `Antigravity cannot rebuild this selected history: ${identity.reason}`);
 		}
@@ -232,6 +232,7 @@ export class HistorySync {
 		};
 		return {
 			kind: "materialize",
+			reason: !input.persistent ? "one-off" : copied < matched ? "copy-unavailable" : exact.reason,
 			record: {
 				nativeSessionId: destinationId,
 				owner,
@@ -315,21 +316,27 @@ export class HistorySync {
 	 * An owned generation that currently holds exactly the selected history is resumed without copying.
 	 * Its row counts must still equal the receipt's, so a later or interrupted turn forces a copy instead.
 	 */
-	private exactOwnedTip(candidates: readonly Candidate[], count: number): RestorePlan | undefined {
+	private exactOwnedTip(candidates: readonly Candidate[], count: number):
+		Extract<RestorePlan, { kind: "resume" }> | { kind: "rebuild"; reason: RebuildReason } {
+		const best = candidates[0];
+		let reason: RebuildReason = !best ? "no-matching-prefix" : best.receipt.count < count ? "partial-prefix" : "related-session";
 		for (const candidate of candidates) {
 			if (!candidate.owned || candidate.receipt.count !== count) continue;
-			let current: NativeBoundary;
+			const id = candidate.record.nativeSessionId;
 			try {
-				current = this.history.native.counts(candidate.record.nativeSessionId);
+				if (!sameBoundary(this.history.native.counts(id), candidate.receipt.boundary)) {
+					reason = "tip-changed";
+					continue;
+				}
 			} catch {
+				reason = "copy-unavailable";
 				continue;
 			}
-			if (!sameBoundary(current, candidate.receipt.boundary)) continue;
-			const claim = this.history.native.acquire(candidate.record.nativeSessionId);
-			if (!claim) continue;
-			return { kind: "resume", record: candidate.record, tip: candidate.receipt, claim };
+			const claim = this.history.native.acquire(id);
+			if (claim) return { kind: "resume", record: candidate.record, tip: candidate.receipt, claim };
+			reason = "writer-busy";
 		}
-		return undefined;
+		return { kind: "rebuild", reason };
 	}
 
 	private async copyableSource(candidates: readonly Candidate[]): Promise<Candidate | undefined> {
