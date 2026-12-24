@@ -26,7 +26,7 @@ function store(): NativeHistoryStore {
 }
 
 const call = { id: "call-1", mcpName: "pi_read", argumentsJson: "{\"path\":\"a.ts\"}" };
-const userRecord = (text: string): ImportRecord => ({ kind: "user", texts: [text], images: [] });
+const userRecord = (text: string): ImportRecord => ({ kind: "user", texts: [text], media: [] });
 const replyRecord = (text: string): ImportRecord => ({ kind: "assistant", text, calls: [], failed: false });
 
 function rows(native: NativeHistoryStore, id: string) {

@@ -6,24 +6,24 @@ import type {
 	TextContent,
 	ToolCall,
 	ToolResultMessage,
-	UserMessage,
 } from "@earendil-works/pi-ai";
 import { createHash } from "node:crypto";
 
 import { MISSING_RESULT_TEXT, needsResultAttachment } from "./acp/native-contract.js";
-import type { ImportCall, ImportImage, ImportRecord } from "./acp/native-history.js";
+import type { ImportCall, ImportMedia, ImportRecord } from "./acp/native-history.js";
+import { validateMedia, type AntigravityUserMessage } from "./media.js";
 import { PERMISSION_TOOL_NAME } from "./constants.js";
 import { mcpToolName } from "./mcp/bridge.js";
 import { currentSystemInstructions } from "./stream/context.js";
 import type { NativeToolsMode } from "./config.js";
 
 /** A model-visible conversation message; system messages carry instructions and are tracked separately. */
-export type ConversationMessage = UserMessage | AssistantMessage | ToolResultMessage;
+export type ConversationMessage = AntigravityUserMessage | AssistantMessage | ToolResultMessage;
 
 /** How a request extends the selected history. */
 export type RequestInput =
 	/** Ends with a run of new user messages, sent together as one live prompt. */
-	| { kind: "prompt"; prior: ConversationMessage[]; live: UserMessage[] }
+	| { kind: "prompt"; prior: ConversationMessage[]; live: AntigravityUserMessage[] }
 	/** Ends with assistant or tool-result history and needs a bridge-authored continuation input. */
 	| { kind: "continue"; prior: ConversationMessage[] };
 
@@ -31,7 +31,10 @@ const CLAIM_VERSION = "pi-antigravity-history-v1";
 export const EMPTY_HISTORY_DIGEST = createHash("sha256").update(CLAIM_VERSION).digest("hex");
 
 export function conversationMessages(context: Context): ConversationMessage[] {
-	return context.messages.filter((message): message is ConversationMessage => message.role !== "system");
+	return context.messages.filter((message): message is ConversationMessage => {
+		if (message.role === "user") validateMedia(message);
+		return message.role !== "system";
+	});
 }
 
 export function instructionsDigest(context: Context, nativeTools: NativeToolsMode): string {
@@ -39,7 +42,7 @@ export function instructionsDigest(context: Context, nativeTools: NativeToolsMod
 }
 
 export function partitionRequest(messages: readonly ConversationMessage[]): RequestInput {
-	const live: UserMessage[] = [];
+	const live: AntigravityUserMessage[] = [];
 	for (let index = messages.length - 1; index >= 0; index--) {
 		const message = messages[index]!;
 		if (message.role !== "user") break;
@@ -53,7 +56,7 @@ export function partitionRequest(messages: readonly ConversationMessage[]): Requ
  * Chained digests of history prefixes: `digest(n)` identifies the first `n`
  * messages. The fingerprint ignores timestamps, usage, signatures and assistant
  * thinking text, which display extensions rewrite on every request; it covers
- * roles, order, user and assistant text, images, tool calls and results.
+ * roles, order, user and assistant text, media, tool calls and results.
  */
 export class HistoryClaims {
 	private readonly digests = [EMPTY_HISTORY_DIGEST];
@@ -90,7 +93,10 @@ export function messageClaim(message: ConversationMessage): string {
 function claimValue(message: ConversationMessage): ClaimValue {
 	switch (message.role) {
 		case "user":
-			return { role: "user", content: Array.isArray(message.content) ? message.content.map(contentClaim) : message.content };
+			return {
+				role: "user", content: Array.isArray(message.content) ? message.content.map(contentClaim) : message.content,
+				media: message.antigravityMedia,
+			};
 		case "assistant":
 			return {
 				role: "assistant",
@@ -187,13 +193,15 @@ function batchRecords(calls: readonly ToolCall[], following: readonly Conversati
 	return [...results, ...later];
 }
 
-function userRecord(message: UserMessage): ImportRecord {
-	if (!Array.isArray(message.content)) return { kind: "user", texts: [message.content], images: [] };
-	return {
-		kind: "user",
-		texts: message.content.flatMap((block) => block.type === "text" ? [block.text] : []),
-		images: images(message.content),
-	};
+function userRecord(message: AntigravityUserMessage): ImportRecord {
+	const media: ImportMedia[] = [];
+	if (message.antigravityMedia) {
+		const { mimeType, data } = message.antigravityMedia;
+		media.push({ mimeType, data });
+	}
+	if (!Array.isArray(message.content)) return { kind: "user", texts: [message.content], media };
+	const texts = message.content.flatMap((block) => block.type === "text" ? [block.text] : []);
+	return { kind: "user", texts, media: [...media, ...images(message.content)] };
 }
 
 function assistantRecord(message: AssistantMessage, calls: ImportCall[]): ImportRecord {
@@ -223,6 +231,6 @@ function resultText(message: ToolResultMessage): string {
 	return message.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n");
 }
 
-function images(content: readonly (TextContent | ImageContent)[]): ImportImage[] {
+function images(content: readonly (TextContent | ImageContent)[]): ImportMedia[] {
 	return content.flatMap((block) => block.type === "image" ? [{ mimeType: block.mimeType, data: block.data }] : []);
 }

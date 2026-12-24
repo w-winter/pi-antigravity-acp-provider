@@ -11,6 +11,9 @@ const ANTIGRAVITY_BASE_TOKENS = 13_000;
 const BYTES_PER_TOKEN = 3;
 /** Pi's own allowance for one image. */
 const IMAGE_TOKENS = 1_200;
+// Gemini's published estimates, using the high-resolution video rate including audio.
+const AUDIO_TOKENS_PER_SECOND = 32;
+const VIDEO_TOKENS_PER_SECOND = 300;
 
 /**
  * Fails before Antigravity receives a request whose conversation would exceed `contextWindow`. Antigravity
@@ -40,7 +43,12 @@ export function assertContextFits(
 function estimateTokens(messages: readonly ConversationMessage[]): number {
 	let bytes = 0;
 	let images = 0;
+	let mediaTokens = 0;
 	for (const message of messages) {
+		if (message.role === "user" && message.antigravityMedia) {
+			const { seconds, mimeType } = message.antigravityMedia;
+			mediaTokens += Math.ceil(seconds * (mimeType.startsWith("audio/") ? AUDIO_TOKENS_PER_SECOND : VIDEO_TOKENS_PER_SECOND));
+		}
 		if (!Array.isArray(message.content)) {
 			bytes += byteLength(message.content);
 			continue;
@@ -52,7 +60,7 @@ function estimateTokens(messages: readonly ConversationMessage[]): number {
 			// Thinking is skipped: imported replies do not carry it, and measured history already counts native thoughts.
 		}
 	}
-	return bytesToTokens(bytes) + images * IMAGE_TOKENS;
+	return bytesToTokens(bytes) + images * IMAGE_TOKENS + mediaTokens;
 }
 
 function bytesToTokens(bytes: number): number {

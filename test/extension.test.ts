@@ -129,11 +129,13 @@ describe("extension entry point", () => {
 		expect(active()).toBe(false);
 		const options = { selectedTools: ["read"] };
 		await pi.emit("before_agent_start", { systemPromptOptions: options }, antigravity);
-		expect(options.selectedTools).toEqual(["read", PERMISSION_TOOL_NAME]);
+		expect(options.selectedTools).toEqual(["read", PERMISSION_TOOL_NAME, "attach_media"]);
 		await pi.emit("session_start", { reason: "startup" }, other);
 		expect(active()).toBe(false);
+		expect(pi.activeTools()).not.toContain("attach_media");
 		await pi.emit("model_select", { model: antigravity.model }, antigravity);
 		expect(active()).toBe(true);
+		expect(pi.activeTools()).toContain("attach_media");
 		// SAFETY: the command handler reads only the ui, model and model-registry fields this test context provides.
 		await pi.commands.get("antigravity-acp")!.handler("permissions yolo", antigravity as never);
 		expect(active()).toBe(false);

@@ -27,9 +27,9 @@ export interface NativeBoundary {
 	executors: number;
 }
 
-export interface ImportImage {
+export interface ImportMedia {
 	mimeType: string;
-	/** Base64 image bytes, as Pi stores them. */
+	/** Base64 media bytes, as Pi stores them. */
 	data: string;
 }
 
@@ -42,15 +42,15 @@ export interface ImportCall {
 
 /**
  * One native record synthesized from selected Pi history. The encoder writes
- * text before images in user and result records, and text before calls in an
+ * text before media in user and result records, and text before calls in an
  * assistant record, which is how Antigravity itself replays those records.
  */
 export type ImportRecord =
-	| { kind: "user"; texts: readonly string[]; images: readonly ImportImage[] }
+	| { kind: "user"; texts: readonly string[]; media: readonly ImportMedia[] }
 	| { kind: "assistant"; text: string; calls: readonly ImportCall[]; failed: boolean }
-	| { kind: "result"; call: ImportCall; text: string; images: readonly ImportImage[]; failed: boolean }
+	| { kind: "result"; call: ImportCall; text: string; images: readonly ImportMedia[]; failed: boolean }
 	/** Inert, attributed history with no callable structure, such as a result whose call is not selected. */
-	| { kind: "note"; text: string; images: readonly ImportImage[] };
+	| { kind: "note"; text: string; images: readonly ImportMedia[] };
 
 export interface SourceInspection {
 	boundary: NativeBoundary;
@@ -561,7 +561,7 @@ function encodeBody(record: ImportRecord): StepBody {
 		case "user": {
 			const writer = new ProtoWriter().string(FIELD.userInput.userResponse, record.texts.join("\n"));
 			for (const text of record.texts) writer.bytes(FIELD.userInput.items, new ProtoWriter().string(FIELD.textOrScopeItem.text, text).finish());
-			writeMedia(writer, FIELD.userInput.media, record.images);
+			writeMedia(writer, FIELD.userInput.media, record.media);
 			return { type: STEP_TYPE.userInput, field: FIELD.step.userInput, body: writer.finish(), error: undefined };
 		}
 		case "assistant": {
@@ -614,10 +614,10 @@ function encodeCall(call: ImportCall, named: "model" | "bridge"): Buffer {
 		.finish();
 }
 
-/** Writes each image as one `Media` entry of `field`, in order. */
-function writeMedia(writer: ProtoWriter, field: number, images: readonly ImportImage[]): void {
-	for (const image of images) {
-		writer.bytes(field, encodeMedia(image.mimeType, image.data, "base64"));
+/** Writes each attachment as one `Media` entry of `field`, in order. */
+function writeMedia(writer: ProtoWriter, field: number, media: readonly ImportMedia[]): void {
+	for (const item of media) {
+		writer.bytes(field, encodeMedia(item.mimeType, item.data, "base64"));
 	}
 }
 

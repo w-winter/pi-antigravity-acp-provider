@@ -25,8 +25,8 @@ export interface SharedRuntime {
 // Pi loads every extension instance without a module cache, so the record lives on globalThis.
 const KEY = Symbol.for("pi-antigravity-acp:runtime");
 const slots = globalThis as unknown as Record<symbol, SharedRuntime | undefined>;
-// 2: Pi session registration and native history ownership.
-const STATE_REVISION = 2;
+// 3: media-aware history and prompt diagnostics.
+const STATE_REVISION = 3;
 
 export function acquireSharedRuntime(connectionFactory?: AntigravityConnectionFactory, history?: RuntimeHistory): SharedRuntime {
 	let shared = slots[KEY];

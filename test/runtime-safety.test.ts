@@ -81,7 +81,7 @@ describe("selected history regressions", () => {
 		expect(resumed.content).not.toContainEqual({ type: "text", text: "old-prompt-result" });
 		// The changed branch and its real result are imported into a fresh conversation instead.
 		expect(history.native.materialized.at(-1)?.records.map((record) => record.kind)).toEqual(["user", "assistant", "result"]);
-		expect(history.native.materialized.at(-1)?.records[0]).toEqual({ kind: "user", texts: ["changed branch"], images: [] });
+		expect(history.native.materialized.at(-1)?.records[0]).toEqual({ kind: "user", texts: ["changed branch"], media: [] });
 	});
 
 	it("does not append a replacement assistant beside the reply it replaces", async () => {
@@ -886,7 +886,7 @@ describe("context handoff transport", () => {
 		const call = { id: "external-call", mcpName: "pi_read", argumentsJson: JSON.stringify({ path: "a.ts" }) };
 		expect(history.native.materialized).toHaveLength(1);
 		expect(history.native.materialized[0]?.records).toEqual([
-			{ kind: "user", texts: ["ACTIVE_REQUEST"], images: [{ mimeType: image.mimeType, data: image.data }] },
+			{ kind: "user", texts: ["ACTIVE_REQUEST"], media: [{ mimeType: image.mimeType, data: image.data }] },
 			{ kind: "assistant", text: "", calls: [call], failed: false },
 			{ kind: "result", call, text: longResult, images: [], failed: false },
 		]);
@@ -1354,7 +1354,7 @@ describe("closed connection eviction and retry recovery", () => {
 		expect(store.native.materialized).toHaveLength(1);
 		expect(store.native.materialized[0]?.prefix).toBeUndefined();
 		expect(store.native.materialized[0]?.records).toEqual([
-			{ kind: "user", texts: ["use bridge delayed"], images: [] },
+			{ kind: "user", texts: ["use bridge delayed"], media: [] },
 			{ kind: "assistant", text: "", calls: [{ id: call.id, mcpName: "pi_echo", argumentsJson: JSON.stringify(call.arguments) }], failed: false },
 			{ kind: "result", call: { id: call.id, mcpName: "pi_echo", argumentsJson: JSON.stringify(call.arguments) }, text: "bridge-output-payload", images: [], failed: false },
 		]);

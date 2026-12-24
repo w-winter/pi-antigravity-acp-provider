@@ -42,6 +42,7 @@ import {
 	type PermissionToolResult,
 } from "../src/runtime.js";
 import type { RuntimeHistory } from "../src/history-sync.js";
+import { ATTACH_MEDIA, attachMedia, registerMedia } from "../src/media.js";
 import { acquireSharedRuntime, releaseSharedRuntime } from "../src/shared-runtime.js";
 import { runSetupWizard } from "../src/wizard.js";
 import { completeAntigravityArguments } from "./command-completions.js";
@@ -66,6 +67,7 @@ export function registerAntigravityAcp(
 	const shared = acquireSharedRuntime(connectionFactory, history);
 	const { runtime, provider } = shared;
 	pi.registerProvider(provider);
+	registerMedia(pi);
 
 	// Other extensions ask for quota with `{ reply }` and get exactly one `{ ok, quota | error }`.
 	const unsubscribeQuota = pi.events.on(QUOTA_REQUEST_CHANNEL, (data) => {
@@ -90,7 +92,7 @@ export function registerAntigravityAcp(
 		description: "Presents an Antigravity ACP permission request to the user. Only call IDs emitted by the provider are valid.",
 		parameters: Type.Object({ requestId: Type.String({ minLength: 1, maxLength: 128 }) }),
 		executionMode: "sequential",
-		// Declared only on this provider's turns outside yolo, where Antigravity can ask for permission; see syncPermissionTool.
+		// Antigravity can ask for permission only outside yolo.
 		exposure: "model-only",
 		defaultActive: false,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -125,23 +127,26 @@ export function registerAntigravityAcp(
 		},
 	});
 
-	/** `names` with the permission tool present exactly when this provider's turn can receive a permission request. */
-	function permissionLoadout(names: string[], providerId: string | undefined): string[] {
-		const wanted = providerId === provider.id && runtime.getPermissionMode() !== "yolo";
-		if (wanted === names.includes(PERMISSION_TOOL_NAME)) return names;
-		return wanted ? [...names, PERMISSION_TOOL_NAME] : names.filter((name) => name !== PERMISSION_TOOL_NAME);
+	function providerLoadout(names: string[], providerId: string | undefined): string[] {
+		const active = providerId === provider.id;
+		const permission = active && runtime.getPermissionMode() !== "yolo";
+		if (permission === names.includes(PERMISSION_TOOL_NAME) && active === names.includes(ATTACH_MEDIA)) return names;
+		const next = names.filter(name => name !== PERMISSION_TOOL_NAME && name !== ATTACH_MEDIA);
+		if (permission) next.push(PERMISSION_TOOL_NAME);
+		if (active) next.push(ATTACH_MEDIA);
+		return next;
 	}
 
-	function syncPermissionTool(providerId: string | undefined): void {
+	function syncProviderTools(providerId: string | undefined): void {
 		const active = pi.getActiveTools();
-		const next = permissionLoadout(active, providerId);
+		const next = providerLoadout(active, providerId);
 		if (next !== active) pi.setActiveTools(next);
 	}
 
-	pi.on("model_select", (event) => syncPermissionTool(event.model.provider));
+	pi.on("model_select", (event) => syncProviderTools(event.model.provider));
 	pi.on("before_agent_start", (event, ctx) => {
 		const options = event.systemPromptOptions;
-		options.selectedTools = permissionLoadout(options.selectedTools, ctx.model?.provider);
+		options.selectedTools = providerLoadout(options.selectedTools, ctx.model?.provider);
 	});
 
 	const commandDefinition = {
@@ -149,6 +154,16 @@ export function registerAntigravityAcp(
 		getArgumentCompletions: completeAntigravityArguments,
 		handler: async (args: string, ctx: ExtensionCommandContext) => {
 			const command = args.trim() || "doctor";
+			if (command === "attach" || command.startsWith("attach ")) {
+				const file = command.slice("attach".length).trim();
+				if (!file) return ctx.ui.notify("Usage: /antigravity-acp attach <path>", "warning");
+				try {
+					await attachMedia(pi, ctx, file, "command", ctx.signal);
+				} catch (error) {
+					ctx.ui.notify(errorMessage(error), "error");
+				}
+				return;
+			}
 			if (command === "setup") {
 				await runSetupWizard(ctx.ui, runtime);
 				return;
@@ -222,7 +237,7 @@ export function registerAntigravityAcp(
 				const mode: PermissionMode = requested;
 				await runtime.setPermissionMode(mode);
 				savePermissionMode(mode);
-				syncPermissionTool(ctx.model?.provider);
+				syncProviderTools(ctx.model?.provider);
 				ctx.ui.notify(
 					mode === "yolo"
 						? "Antigravity permission mode: yolo. Commands and edits may run without confirmation."
@@ -258,7 +273,7 @@ export function registerAntigravityAcp(
 			const verbose = command === "doctor --verbose";
 			if (command !== "doctor" && command !== "status" && !verbose) {
 				ctx.ui.notify(
-					"Usage: /antigravity-acp [setup|doctor|status|quota|update|updates|logout|account|qualify|permissions|tool-activity]",
+					"Usage: /antigravity-acp [setup|doctor|status|quota|update|updates|logout|account|qualify|permissions|tool-activity|attach]",
 					"warning",
 				);
 				return;
@@ -322,7 +337,7 @@ export function registerAntigravityAcp(
 	});
 
 	pi.on("session_start", (event, ctx) => {
-		syncPermissionTool(ctx.model?.provider);
+		syncProviderTools(ctx.model?.provider);
 		const manager = ctx.sessionManager;
 		const inMemoryParent = event.reason === "fork" ? shared.forkSources.get(manager) : undefined;
 		shared.forkSources.delete(manager);

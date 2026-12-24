@@ -89,11 +89,11 @@ describe("structured import", () => {
 			assistant([{ type: "text", text: "done" }], { stopReason: "stop" }),
 		]);
 		expect(records).toEqual([
-			{ kind: "user", texts: ["go"], images: [] },
+			{ kind: "user", texts: ["go"], media: [] },
 			{ kind: "assistant", text: "", calls: [imported("c1"), imported("c2")], failed: false },
 			{ kind: "result", call: imported("c1"), text: "first", images: [], failed: false },
 			{ kind: "result", call: imported("c2"), text: "second", images: [], failed: false },
-			{ kind: "user", texts: ["steer"], images: [] },
+			{ kind: "user", texts: ["steer"], media: [] },
 			{ kind: "assistant", text: "done", calls: [], failed: false },
 		]);
 	});
@@ -132,7 +132,7 @@ describe("structured import", () => {
 
 	it("keeps user text and image bytes in one record", () => {
 		expect(importRecords([user([{ type: "text", text: "a" }, IMAGE, { type: "text", text: "b" }])]))
-			.toEqual([{ kind: "user", texts: ["a", "b"], images: [{ mimeType: IMAGE.mimeType, data: IMAGE.data }] }]);
+			.toEqual([{ kind: "user", texts: ["a", "b"], media: [{ mimeType: IMAGE.mimeType, data: IMAGE.data }] }]);
 	});
 });
 

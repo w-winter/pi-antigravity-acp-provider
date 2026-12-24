@@ -1,7 +1,8 @@
 import type { ContentBlock, InitializeResponse } from "@agentclientprotocol/sdk/unstable";
-import { getCurrentSystemPrompt, type Context, type UserMessage } from "@earendil-works/pi-ai";
+import { getCurrentSystemPrompt, type Context } from "@earendil-works/pi-ai";
 
 import { AntigravityAcpError } from "../acp/errors.js";
+import { mediaBlock, type AntigravityUserMessage } from "../media.js";
 
 const MAX_INSTRUCTION_BYTES = 256 * 1024;
 const REQUEST_HEADING = "# Current Pi user request";
@@ -49,7 +50,7 @@ export function currentSystemInstructions(context: Context): string {
  * history has not received the current Pi instructions. A run of several new
  * user messages is sent as one prompt in order.
  */
-export function buildLivePrompt(live: readonly UserMessage[], instructions: string | undefined): ContentBlock[] {
+export function buildLivePrompt(live: readonly AntigravityUserMessage[], instructions: string | undefined): ContentBlock[] {
 	const prompt: ContentBlock[] = [];
 	if (instructions) {
 		prompt.push(contextResource("context", `# Pi session instructions\n\n${instructions}`));
@@ -59,6 +60,7 @@ export function buildLivePrompt(live: readonly UserMessage[], instructions: stri
 	const request: ContentBlock[] = [];
 	live.forEach((message, index) => {
 		if (index > 0) request.push({ type: "text", text: MESSAGE_SEPARATOR });
+		if (message.antigravityMedia) request.push(mediaBlock(message.antigravityMedia));
 		if (!Array.isArray(message.content)) {
 			if (message.content.length > 0) request.push({ type: "text", text: neutralizeSlashCommands(message.content) });
 			return;
@@ -89,7 +91,7 @@ function contextResource(kind: string, text: string): ContentBlock {
 	} };
 }
 
-/** Removes prompt blocks the runtime did not advertise: embedded resources become text, images are refused. */
+/** Text resources can be sent as text. Binary input needs the advertised ACP capability. */
 export function adaptPromptToCapabilities(prompt: ContentBlock[], initialize: InitializeResponse): ContentBlock[] {
 	const capabilities = initialize.agentCapabilities?.promptCapabilities;
 	const output: ContentBlock[] = [];
@@ -97,9 +99,13 @@ export function adaptPromptToCapabilities(prompt: ContentBlock[], initialize: In
 		if (block.type === "image" && capabilities?.image !== true) {
 			throw new AntigravityAcpError("invalid_input", "This Antigravity ACP runtime did not advertise image input");
 		}
+		if (block.type === "audio" && capabilities?.audio !== true) {
+			throw new AntigravityAcpError("invalid_input", "This Antigravity ACP runtime did not advertise audio input");
+		}
 		if (block.type === "resource" && capabilities?.embeddedContext !== true) {
 			const resource = block.resource;
-			if ("text" in resource) output.push({ type: "text", text: resource.text });
+			if ("blob" in resource) throw new AntigravityAcpError("invalid_input", "This Antigravity ACP runtime did not advertise embedded video input");
+			output.push({ type: "text", text: resource.text });
 			continue;
 		}
 		output.push(block);
