@@ -66,12 +66,12 @@ Antigravity's own built-in tools, such as `run_command`, `read_file` and `invoke
 
 Antigravity keeps each conversation in its own database under `~/.gemini/pi-antigravity-acp/conversations`. The provider records which conversation holds which part of a Pi session's history, so a new prompt continues exactly the history Pi selected:
 
-- When the selected history is what an Antigravity conversation already holds, the provider resumes that conversation, including after a Pi restart.
-- After `/fork`, `/tree` navigation, compaction, or an edit to earlier messages, the provider creates a new Antigravity conversation. It copies the longest part of an earlier conversation that still matches the selected history, then adds the rest of Pi's selected messages as structured history: user text and images, assistant text, tool calls and their results. Copying never changes the earlier conversation, so returning to another branch finds its own history. Antigravity's system prompt names the conversation, so the first prompt in a new conversation is not served from the model's prompt cache. Later prompts in it are.
+- The provider reuses a running conversation when its history matches, or resumes it after a restart. If uploads still point to a previous process's temporary directory, the provider copies the conversation and gives the files stable paths.
+- After `/fork`, `/tree` navigation, compaction or an edit, the provider copies the longest matching part of the selected history into a new conversation and imports the rest from Pi. The copy has its own files for uploaded media and large tool results. The original conversation stays intact.
 - When importing a tool result that exceeds Antigravity's 48 KiB inline limit, the provider attaches the full output as plain text to the original tool result. It counts toward the conversation's context window but takes no space in your next message.
 - Historical tool calls are never run again. A call with no selected result is recorded as an error that says no result was present. A result whose call is outside the selected history, a permission decision, and another provider's thinking are kept as labeled text. Antigravity's content filter can block a Claude reply that draws on a message holding such labeled thinking.
 
-Pi records the text, tool calls and results of Antigravity's replies. Antigravity's thoughts and the steps of its own built-in tools exist only in Antigravity's conversation, so a rebuilt conversation lacks them. Pi shows a notice when a conversation that matched the selected history could not be copied, for example because its database was removed, so the provider imported those messages from Pi instead. `history-events.jsonl` records every rebuild with the number of messages copied and imported. A parallel tool batch that has to be rebuilt lists its results in call order, and any message you sent while the tools ran comes after the results.
+Pi records the text, tool calls and results of Antigravity's replies. A native copy also preserves Antigravity's thoughts and built-in tool steps. If a matching conversation cannot be copied, Pi shows a notice and the provider imports the affected messages from Pi's history. A parallel tool batch imported this way lists its results in call order, followed by any messages you sent while the tools ran.
 
 The provider uses `agy` 1.6.2 on Apple silicon macOS. After a runtime upgrade, the first prompt in each existing session rebuilds the selected history from Pi because the provider only copies native records from the same storage version. `/antigravity-acp doctor` shows the runtime and the most recent history operation.
 
@@ -137,6 +137,22 @@ Set `PI_ANTIGRAVITY_ACP_OAUTH_MODE=manual` to force this flow, or `PI_ANTIGRAVIT
 - Keep, discourage, deny or remove Antigravity's built-in tools, and choose whether a custom agent runs.
 - Read Antigravity quota without a model turn, from a command or from other extensions.
 
+### Attach audio or video
+
+Select an Antigravity model and run `/antigravity-acp attach` once per file. Then send your question as a normal message. The entire argument is the path, including any spaces. For example:
+
+```text
+/antigravity-acp attach ~/Downloads/screen recording.mp4
+/antigravity-acp attach ~/Downloads/narration.wav
+Which screen changes happen before the narrator mentions the settings menu?
+```
+
+Attachments require `ffprobe` from FFmpeg on `PATH`. The provider checks the stream type and duration locally and sends the original bytes. It accepts WAV, MP3, M4A, AAC, FLAC, OGG, MP4, MOV and WebM files up to 20 MiB each. The complete ACP request, including base64 data, must fit in 32 MiB. The selected model determines which formats it can interpret.
+
+The model can also request a file with `attach_media`. Pi asks you to confirm the path before upload, even in `yolo` mode. Antigravity's built-in tools follow the separate [native tool policy](#antigravitys-built-in-tools).
+
+Pi saves the attachment in the session so it can replay the original bytes even if you edit or move the file. Other providers receive the attachment label. Treat the session file and its forks as copies of the media when sharing them.
+
 ## Settings
 
 Settings live in `$PI_CODING_AGENT_DIR/antigravity-acp-provider/config.json`, where `PI_CODING_AGENT_DIR` defaults to `~/.pi/agent`:
@@ -176,6 +192,7 @@ Custom agents have also cost more quota: [agy 1.5.17 charged custom-agent sessio
 /antigravity-acp setup
 /antigravity-acp doctor [--verbose]
 /antigravity-acp status
+/antigravity-acp attach <path>
 /antigravity-acp quota
 /antigravity-acp update
 /antigravity-acp updates [automatic|notify|manual]
@@ -191,6 +208,21 @@ Type `/antigravity-acp ` to autocomplete subcommands and their options.
 `logout`/`account` runs Antigravity's own logout and empties `native-sessions.json`. Because `agy` and this provider share one sign-in, sign in again afterwards with either one. Antigravity's own conversation files stay on disk. Run Pi's `/logout` afterward to remove the Pi credential marker, then `/login` for the new account. `update` checks Google's `agy` release manifest and installs the qualified release if it is missing.
 
 On first use of a custom Pi profile without a config, existing permission and update settings are copied from the default agent directory. Existing custom configs are never overwritten, and saved sessions are not copied. **Custom Pi profiles do not isolate Antigravity accounts or managed runtimes:** Antigravity's credentials and runtime installation remain in their shared locations.
+
+### Prompt cache
+
+Run `/antigravity-acp status` or `/antigravity-acp doctor` to see the last ACP turn in this Pi process. The display shows how the provider opened the conversation and how many input tokens Antigravity read from cache. Reusing a process does not guarantee a cache hit. A new conversation can also have cache reads if a turn takes several model calls.
+
+For a per-turn record, filter `history-events.jsonl` for `stage: "prompt"`:
+
+```bash
+jq 'select(.stage == "prompt") | {at, model, history, reason, warmMiss, copiedMessages, importedMessages, input, cacheRead}' \
+  "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/antigravity-acp-provider/history-events.jsonl"
+```
+
+`history` is `new` for an empty conversation, `warm` for a running one, `resume` for a reopened one or `materialize` for a copy or import. `warmMiss` explains why a running conversation could not continue. `reason` explains a rebuild. Neither field describes the model's cache decision.
+
+`input`, `cacheRead` and `cacheWrite` count fresh input, cache reads and cache writes across the turn. A missing counter is `null`, whereas `cacheRead: 0` means Antigravity reported no cached tokens. The percentage is the share of input tokens read from cache.
 
 ### Quota
 

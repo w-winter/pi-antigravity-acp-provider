@@ -69,7 +69,9 @@ Do not pass `tools.core: []` or modify global Gemini configuration. MCP descript
 | string | `{type:"text", text}` |
 | text block | `{type:"text", text}` |
 | image block | `{type:"image", data, mimeType}` if advertised |
-| unsupported image | visible stream error; do not silently drop |
+| audio attachment | `{type:"audio", data, mimeType}` when `promptCapabilities.audio` is true |
+| video attachment | `{type:"resource", resource:{uri, mimeType, blob}}` when `promptCapabilities.embeddedContext` is true |
+| unsupported media | visible stream error |
 
 Preserve user block order where meaningful. For Gemini's resolver and contextual clarity, provider-added reconstruction resource goes before final user text. Enforce total/base64 size limits before spawn/write.
 
@@ -224,6 +226,8 @@ Next provider call resumes the existing ACP prompt and begins a new Pi assistant
 Check Pi conformance behavior for `length`; a truncated generation is a completed assistant response, so use `done(reason:"length")`, not transport error.
 
 ### Usage
+
+For cache diagnostics, `history-events.jsonl` records the turn's input and cache counters before the context adjustment below. `null` means a counter was unavailable. A cached token count of zero is a measurement.
 
 `usageFromPrompt()` reconciles standard `PromptResponse.usage` input/output/cache/thought counters against its aggregate `totalTokens`. ACP 1.5.0 reports net input (excluding cached tokens) and output inclusive of thoughts; legacy formats can report gross input and output exclusive of thoughts. Quota token metadata is a fallback when standard input/output counters are absent. Reject negative, non-finite, fractional, or unsafe integer counts; do not estimate tokens from text length.
 

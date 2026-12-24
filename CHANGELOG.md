@@ -2,6 +2,17 @@
 
 This file lists notable changes to this fork, newest first. The fork has no version numbers of its own, so changes are grouped by the date they landed on main. It started from upstream 0.1.21 ([`4e827f6`](https://github.com/zacbemis/pi-antigravity-acp-provider/commit/4e827f6)). Upstream's [release notes](docs/releases/) cover earlier history. Each entry says what was wrong or missing, then what the provider does now.
 
+## 2026-12-24
+
+### Added
+
+- Attach local audio and video with `/antigravity-acp attach <path>` or approve a model's `attach_media` request. Attachments require `ffprobe` on `PATH`.
+- `/antigravity-acp status` shows the last turn's cache reads alongside the history decision. `history-events.jsonl` records the counts and reasons per turn.
+
+### Fixed
+
+- Forks and tree moves could stop copying native history at the first upload. Reopening a conversation could also leave media pointing to a deleted temporary directory. The provider now copies the selected uploads and rewrites their paths in the new conversation.
+
 ## 2026-12-23
 
 ### Changed
