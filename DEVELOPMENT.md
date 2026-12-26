@@ -9,7 +9,7 @@ Notes for changing this fork: the rules the code keeps, how to test it, how to q
 - **Historical tool calls never run again.** Imported calls carry the result Pi recorded or an explicit error that says no result was present.
 - **Results reach a parked prompt only for the history it received.** `validateContinuation` requires the same prefix, the same assistant slice, one result per pending call, and then only user messages, which are steering. Anything else retires the parked prompt and rebuilds.
 - **Check the context budget before sending.** `assertContextFits` checks every prompt and set of tool results. If the estimate exceeds the model's `contextWindow`, the provider reports a context overflow to Pi.
-- **The user's Antigravity configuration is never modified.** Each process gets a temporary Gemini home that links the user's `~/.gemini` except `mcp_config.json`, hooks, custom agents, and the global rules and skills that would repeat Pi's instructions. The provider writes its own versions of those into the temporary home only.
+- **The user's Antigravity configuration is never modified.** Each process gets a temporary Gemini home. The supervisor writes the MCP configuration, skill exclusions, hooks and any custom agent there. The skill exclusions apply only to workspace skills that Pi advertises.
 - **The bridge token stays private.** Each process gets its own token. The provider writes it only to the temporary home's `mcp_config.json` (mode 0600) and removes it from the environment before `agy` starts.
 - **Only the qualified binary runs.** `src/acp/cli-runtime.ts` accepts the installed `agy` only when its selection record and SHA-256 match `QUALIFIED_CLI_RELEASE`. A verified file is not hashed again until its identity changes.
 - **`nativeTools` decides whether a custom agent runs.** Only `"none"` selects one. An unknown value fails the request instead of choosing an agent.
@@ -51,6 +51,8 @@ A release qualifies when all of these hold:
 
 - Antigravity loads the conversations that the provider copies and imports.
 - The tool controls behind `"nativeTools": "blocked"` and `"none"` still work, and Pi's tools are declared directly instead of through `call_mcp_tool`.
+- A large Pi tool list produces a warning that names the tools missing from the model request. Compare the warning with the last `gen_metadata` record. Include a workspace skill listed by Pi and one listed only by Antigravity to check that the model sees each once.
+- Ask for a marker at the end of a user message longer than 192,000 bytes and another in a PDF. Check that the markers remain available after reopening and forking.
 - The provider's context window stays below the release's compaction point.
 
 Qualification runs on Apple silicon macOS with a signed-in account and uses real model turns.

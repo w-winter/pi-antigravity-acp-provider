@@ -2,9 +2,9 @@ import type { ContentBlock, InitializeResponse } from "@agentclientprotocol/sdk/
 import { getCurrentSystemPrompt, type Context } from "@earendil-works/pi-ai";
 
 import { AntigravityAcpError } from "../acp/errors.js";
+import { MAX_USER_TEXT_BYTES } from "../acp/native-contract.js";
 import { mediaBlock, type AntigravityUserMessage } from "../media.js";
 
-const MAX_INSTRUCTION_BYTES = 256 * 1024;
 const REQUEST_HEADING = "# Current Pi user request";
 const REQUEST_BOUNDARY = "\n\n---\n\n";
 const MESSAGE_SEPARATOR = "\n\n";
@@ -35,11 +35,28 @@ function neutralizeLeadingSlash(blocks: ContentBlock[]): void {
 	}
 }
 
-/** Instructions are never silently truncated or counted as consumed by a tool continuation. */
+/** agy flattens text resources into the same user message as the following text blocks. */
+function promptTextBytes(blocks: readonly ContentBlock[]): number {
+	let bytes = 0;
+	for (const block of blocks) {
+		if (block.type === "text") bytes += Buffer.byteLength(block.text);
+		if (block.type === "resource" && "text" in block.resource) {
+			bytes += Buffer.byteLength(`Content of ${block.resource.uri}:\n${block.resource.text}\n`);
+		}
+	}
+	return bytes;
+}
+
+/** Oversized requests enter native history before the live continuation so agy sees the whole message. */
+export function needsPromptImport(live: readonly AntigravityUserMessage[], instructions?: string): boolean {
+	return live.length > 0 && promptTextBytes(buildLivePrompt(live, instructions)) > MAX_USER_TEXT_BYTES;
+}
+
+/** Instructions must fit even when all user content is imported separately. */
 export function currentSystemInstructions(context: Context): string {
 	const prompt = getCurrentSystemPrompt(context.messages) || context.systemPrompt || "";
-	if (Buffer.byteLength(prompt, "utf8") > MAX_INSTRUCTION_BYTES) {
-		throw new AntigravityAcpError("invalid_input", `Pi system instructions exceed ${MAX_INSTRUCTION_BYTES} bytes; reduce them rather than truncating instructions`);
+	if (promptTextBytes(buildContinuePrompt(prompt)) > MAX_USER_TEXT_BYTES) {
+		throw new AntigravityAcpError("invalid_input", "Pi system instructions exceed Antigravity's single-message limit. Shorten the instructions and retry.");
 	}
 	return prompt;
 }
@@ -104,7 +121,7 @@ export function adaptPromptToCapabilities(prompt: ContentBlock[], initialize: In
 		}
 		if (block.type === "resource" && capabilities?.embeddedContext !== true) {
 			const resource = block.resource;
-			if ("blob" in resource) throw new AntigravityAcpError("invalid_input", "This Antigravity ACP runtime did not advertise embedded video input");
+			if ("blob" in resource) throw new AntigravityAcpError("invalid_input", "This Antigravity ACP runtime did not advertise embedded video or PDF input");
 			output.push({ type: "text", text: resource.text });
 			continue;
 		}

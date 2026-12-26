@@ -53,7 +53,10 @@ export const FIELD = {
 	trajectoryMetadata: { agentScript: 4, rootConversationId: 6, workspaceUris: 7, staticConfig: 10 },
 } as const;
 
-// agy 1.5.30 clips inline MCP results at 48 KiB, including the prefix it adds to failures.
+// agy clips each model-facing user message at 192,000 bytes, including its opening tag.
+export const MAX_USER_TEXT_BYTES = 192_000 - Buffer.byteLength("<USER_REQUEST>\n");
+
+// The 48 KiB inline MCP result limit includes the prefix agy adds to failures.
 const INLINE_RESULT_BYTES = 48 * 1024;
 const ERROR_PREFIX_BYTES = Buffer.byteLength("Encountered error in step execution: ");
 

@@ -13,7 +13,7 @@ const BUILT_IN_REPLACEMENTS: readonly { readonly piNames: readonly string[]; rea
 const REPLACEMENT_LIST = new Intl.ListFormat("en", { type: "conjunction" });
 
 /** The name Antigravity declares to the model for a Pi tool served by the bridge. */
-function declaredPiTool(piName: string): string {
+export function declaredPiTool(piName: string): string {
 	return `mcp_${PI_MCP_SERVER_NAME}_${mcpToolName(piName)}`;
 }
 

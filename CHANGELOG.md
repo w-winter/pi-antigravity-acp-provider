@@ -15,6 +15,18 @@ This file lists notable changes to this fork, newest first. The fork has no vers
 
 ## 2026-12-26
 
+### Added
+
+- Attach a PDF with `/antigravity-acp attach <path>` or approve an `attach_media` request. The provider uses `qpdf` to count pages and saves the document with the Pi session.
+- Pi warns when Antigravity omits a tool that the bridge offered. `/antigravity-acp doctor` lists those tools.
+
+### Fixed
+
+- Antigravity could silently cut off long user prompts. The provider now imports oversized input before asking for a reply, including steering received during tool calls.
+- Account operations used a custom agent even in `preferMcp` mode. They now use the standard agent outside the project. An account verification notice now fails the turn with an `auth` error.
+- The context guard now counts imported thinking and Pi tool declarations and reserves more startup tokens for Claude.
+- Antigravity no longer repeats summaries of workspace skills that Pi supplies from `.agents/skills/`.
+
 ### Changed
 
 - Antigravity's system prompt repeated the global `AGENTS.md` and listed the global skills from `~/.gemini/config`, although Pi already sends its own instructions and skill list. Those skills also took room in Antigravity's 20,000-token customization budget, which also covers Pi's tool declarations. Each ACP process now leaves the global rules and skills out of its private view of `~/.gemini`. In a test with a real configuration, Antigravity's system prompt shrank from 67 KB to 40 KB. Standalone `agy` still uses them.

@@ -1,19 +1,31 @@
 import type { InitializeResponse } from "@agentclientprotocol/sdk/unstable";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import fs from "node:fs";
+import path from "node:path";
 
 import {
 	inspectAntigravityAuth,
+	resolveAntigravityAcpDirectory,
 	type AntigravityAuthHealth,
 } from "./acp/antigravity.js";
 import type { AntigravityAcpConnection, AntigravityConnectionOptions } from "./acp/connection.js";
 import { abortError, AntigravityAcpError, errorMessage } from "./acp/errors.js";
 import { HeadlessOAuthRelay, shouldUseHeadlessOAuth } from "./acp/headless-oauth.js";
 import { ACCOUNT_SESSION_OPTIONS } from "./acp/native-tools.js";
+import { accountExhaustedError, quotaExhaustion } from "./acp/quota.js";
 import { sessionModels, type AcpModelInfo } from "./acp/session-state.js";
 import { ensureAntigravityAcpReady } from "./acp/setup.js";
 import { parseCliUsageQuota, type AntigravityQuotaSnapshot } from "./acp/usage-quota.js";
 import { MANAGED_AUTH_MARKER } from "./constants.js";
 
 const QUOTA_CACHE_MS = 60_000;
+
+// Account sessions must not load a project's hooks or write generated skills into the checkout.
+function accountCwd(): string {
+	const directory = path.join(resolveAntigravityAcpDirectory(), "utility-cwd");
+	fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+	return directory;
+}
 
 export interface ManualGoogleLoginInteraction {
 	showAuthorizationUrl: (url: string, instructions: string) => void;
@@ -49,7 +61,7 @@ export class AntigravityAccount {
 		if (this.host.ensureAgent) await ensureAntigravityAcpReady();
 		if (signal?.aborted) throw abortError();
 		this.host.assertEpoch(epoch);
-		const cwd = process.cwd();
+		const cwd = accountCwd();
 		const connection = this.host.createConnection({ cwd });
 		try {
 			const initialize = await connection.initialize(signal);
@@ -108,7 +120,7 @@ export class AntigravityAccount {
 		const epoch = this.host.epoch();
 		if (this.host.ensureAgent) await ensureAntigravityAcpReady();
 		this.host.assertEpoch(epoch);
-		const connection = this.host.createConnection({ cwd: process.cwd() });
+		const connection = this.host.createConnection({ cwd: accountCwd() });
 		try {
 			await connection.initialize();
 			this.host.assertEpoch(epoch);
@@ -130,7 +142,7 @@ export class AntigravityAccount {
 		this.host.assertEpoch(epoch);
 		const useManualOAuth = manualInteraction !== undefined && shouldUseHeadlessOAuth();
 		const relay = useManualOAuth ? new HeadlessOAuthRelay() : undefined;
-		const cwd = process.cwd();
+		const cwd = accountCwd();
 		const options: AntigravityConnectionOptions = { cwd };
 		if (relay) options.env = relay.env;
 		const connection = this.host.createConnection(options);
@@ -169,7 +181,7 @@ export class AntigravityAccount {
 		const epoch = this.host.epoch();
 		if (this.host.ensureAgent) await ensureAntigravityAcpReady(onProgress);
 		this.host.assertEpoch(epoch);
-		const cwd = process.cwd();
+		const cwd = accountCwd();
 		const connection = this.host.createConnection({ cwd });
 		try {
 			const initialize = await connection.initialize();
@@ -192,6 +204,16 @@ export class AntigravityAccount {
 			return { ...local, networkValid: false, error: errorMessage(error) };
 		}
 	}
+}
+
+/** agy returns account notices as unmetered text or refusals. Fail before recording a successful reply. */
+export function checkAccountNotice(modelId: string, message: AssistantMessage): void {
+	const text = message.content.map(block => block.type === "text" ? block.text : "").join("").trim();
+	if (text === "⚠ Verification Required") {
+		throw new AntigravityAcpError("auth", "Open agy to verify your account, then retry in Pi.");
+	}
+	const quota = quotaExhaustion(text);
+	if (quota) throw accountExhaustedError(modelId, quota.resetAt);
 }
 
 export async function authenticateForCredential(

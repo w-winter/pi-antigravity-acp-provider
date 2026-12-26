@@ -147,6 +147,19 @@ export class NativeHistoryStore {
 		}
 	}
 
+	/** Names from the last model request since this turn began. A copied prefix is not evidence for this turn. */
+	declaredTools(id: string, firstGenerator: number): ReadonlySet<string> | undefined {
+		const db = this.openSource(id);
+		try {
+			const row = db.prepare("SELECT data FROM gen_metadata WHERE idx >= ? ORDER BY idx DESC LIMIT 1").get(firstGenerator);
+			if (!row) return undefined;
+			const names = collectFields(blob(row.data), {
+				[FIELD.generatorMetadata.chatModel]: { [FIELD.chatModelMetadata.tools]: { [FIELD.toolDefinition.name]: true } },
+			});
+			return new Set(names.map(({ value }) => Buffer.from(value).toString("utf8")));
+		} finally { db.close(); }
+	}
+
 	/** agy omits file-backed media on resume if the previous supervisor's temporary home is gone. */
 	needsUploadRelocation(id: string): boolean {
 		const db = this.openSource(id);

@@ -127,7 +127,7 @@ describe("extension entry point", () => {
 		expect(active()).toBe(true);
 		await pi.emit("model_select", { model: other.model }, other);
 		expect(active()).toBe(false);
-		const options = { selectedTools: ["read"] };
+		const options = { selectedTools: ["read"], skills: [] };
 		await pi.emit("before_agent_start", { systemPromptOptions: options }, antigravity);
 		expect(options.selectedTools).toEqual(["read", PERMISSION_TOOL_NAME, "attach_media"]);
 		await pi.emit("session_start", { reason: "startup" }, other);

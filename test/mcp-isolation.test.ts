@@ -24,7 +24,9 @@ describe("ACP MCP configuration isolation", () => {
 		fs.writeFileSync(path.join(home, "GEMINI.md"), "Shared instructions");
 		const env = { ...process.env, HOME: root, GEMINI_HOME: mode === "explicit" ? home : "" };
 		const server = { type: "http" as const, name: "pi-bridge", url: "http://127.0.0.1:1/mcp", headers: [{ name: "Authorization", value: "Bearer secret" }] };
-		const child = new AntigravityProcess({ cwd: root, entryPath: fixture, args: ["wait"], env, mcpServer: { server, callTimeoutMs: 3_600_000 } });
+		const child = new AntigravityProcess({
+			cwd: root, entryPath: fixture, args: ["wait"], env, nativeTools: "blocked", mcpServer: { server, callTimeoutMs: 3_600_000 },
+		});
 		const lines = readline.createInterface({ input: child.child.stdout });
 		try {
 			const line = await new Promise<string>((resolve, reject) => {

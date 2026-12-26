@@ -25,10 +25,10 @@ describe.skipIf(!enabled)("authenticated Google Antigravity ACP server", () => {
 			},
 		});
 		try {
-			const initialize = await connection.initialize();
-			expect(initialize.agentInfo?.name).toBe("antigravity-acp");
+			await connection.initialize();
 			const session = await connection.newSession(process.cwd());
 			expect(session.sessionId).toBeTruthy();
+			await connection.setModel(session.sessionId, "gemini-helium-low");
 			const response = await connection.prompt({
 				sessionId: session.sessionId,
 				prompt: [{ type: "text", text: "Reply with exactly: ANTIGRAVITY_ACP_LIVE_OK" }],

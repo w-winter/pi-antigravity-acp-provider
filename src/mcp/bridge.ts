@@ -95,6 +95,10 @@ export class PiMcpBridge {
 		return this.toolsByName.size === 0;
 	}
 
+	get declarationBytes(): number {
+		return Buffer.byteLength(JSON.stringify(this.listedTools));
+	}
+
 	async start(): Promise<HttpMcpServer | undefined> {
 		if (this.empty) return undefined;
 		if (this.server && this.url) return this.descriptor();

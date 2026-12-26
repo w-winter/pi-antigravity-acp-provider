@@ -15,7 +15,7 @@ export type RebuildReason = "no-matching-prefix" | "partial-prefix" | "related-s
 	"tip-changed" | "writer-busy" | "upload-relocation" | "one-off";
 
 export type WarmMiss = "connection-closed" | "permission-mode" | "native-tools" | "tools" |
-	"unfinished-turn" | "message-count" | "history-edited" | "instructions";
+	"unfinished-turn" | "message-count" | "history-edited" | "instructions" | "large-prompt";
 
 export type PromptHistory = {
 	history: "new" | "warm" | "resume" | "materialize";

@@ -54,7 +54,7 @@ describe("live ACP prompt", () => {
 	});
 
 	it("rejects oversized instructions instead of silently truncating them", () => {
-		const context: Context = { systemPrompt: "π".repeat(140_000), messages: [user("hello")] };
+		const context: Context = { systemPrompt: "π".repeat(100_000), messages: [user("hello")] };
 		expect(() => currentSystemInstructions(context)).toThrow("system instructions exceed");
 	});
 });

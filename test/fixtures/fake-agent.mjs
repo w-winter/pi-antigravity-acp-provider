@@ -55,6 +55,11 @@ for await (const line of rl) {
 	if (process.env.FAKE_AGENT_LOG_FILE && method) {
 		const entry = { method };
 		if (method === "initialize") entry.params = params;
+		if (scenario === "account" && method === "initialize") {
+			entry.cwd = process.cwd();
+			entry.nativeTools = process.env.PI_ANTIGRAVITY_NATIVE_TOOLS;
+		}
+		if (scenario === "account" && method === "session/new") entry.cwd = params.cwd;
 		if (method === "session/prompt") Object.assign(entry, { prompt: params.prompt, mode });
 		if (method === "session/set_mode") entry.modeId = params.modeId;
 		if (["session/new", "session/load", "session/resume"].includes(method)) entry.meta = params._meta;
@@ -441,6 +446,13 @@ for await (const line of rl) {
 				notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "PONG" } });
 				send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
 			}, Number(process.env.FAKE_RETRY_STEP_MS ?? 20));
+			continue;
+		}
+		if (text === "verification hold" || text === "quote verification notice") {
+			notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ Verification Required\n" } });
+			const result = { stopReason: "end_turn" };
+			if (text === "quote verification notice") result.usage = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
+			send({ jsonrpc: "2.0", id, result });
 			continue;
 		}
 		if (scenario === "quota-exhausted") {

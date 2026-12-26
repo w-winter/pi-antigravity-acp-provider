@@ -14,7 +14,6 @@ import { AntigravityAcpConnection, type AntigravityConnectionOptions } from "./a
 import { abortError, AntigravityAcpError } from "./acp/errors.js";
 import type { HistoryEventStatus, PromptHistory } from "./acp/history-events.js";
 import type { WriterClaim } from "./acp/native-lease.js";
-import { accountExhaustedError, quotaExhaustion } from "./acp/quota.js";
 import { readCliUsage } from "./acp/usage-quota.js";
 import { NativeSessionCatalog, ownerPiSessionId, type HistoryOwner } from "./acp/session-store.js";
 import { sessionModels, sessionModes, type AcpNewSessionResponse, type SessionState } from "./acp/session-state.js";
@@ -31,9 +30,10 @@ import {
 	instructionsDigest,
 	partitionRequest,
 	type ConversationMessage,
+	type RequestInput,
 } from "./history.js";
 import { resolveAcpModelId } from "./models.js";
-import { adaptPromptToCapabilities, buildContinuePrompt, buildLivePrompt, currentSystemInstructions } from "./stream/context.js";
+import { adaptPromptToCapabilities, buildContinuePrompt, buildLivePrompt, currentSystemInstructions, needsPromptImport } from "./stream/context.js";
 import { assertContextFits } from "./stream/context-budget.js";
 import { PiEventWriter } from "./stream/pi-events.js";
 import { contextUsage, promptInputCounts, usageFromPrompt } from "./stream/usage.js";
@@ -44,6 +44,7 @@ import {
 	identityRejected,
 	cancelPermission,
 	cancelPiTools,
+	checkToolDeclarations,
 	deliverContinuation,
 	isConnectionDead,
 	pendingCalls,
@@ -58,7 +59,7 @@ import {
 	type ToolProjection,
 } from "./turn.js";
 export type { PermissionToolResult, PermissionView } from "./turn.js";
-import { AntigravityAccount, authenticateForCredential } from "./account.js";
+import { AntigravityAccount, authenticateForCredential, checkAccountNotice } from "./account.js";
 export type { ManualGoogleLoginInteraction } from "./account.js";
 import {
 	alreadyDelivered,
@@ -404,10 +405,10 @@ export class AntigravityRuntime {
 			try {
 				await this.modeChanges;
 				this.assertSessionEpoch(key, epoch, sessionEpoch);
-				const input = partitionRequest(conversation);
 				const claims = new HistoryClaims(conversation);
 				const instructions = instructionsDigest(context, nativeTools);
-				const selected = await this.bindingFor(key, persistent, acpModelId, nativeTools, options, writer, tools, input.prior, claims, instructions);
+				const selected = await this.bindingFor(key, persistent, acpModelId, nativeTools, options, writer, context, conversation, claims, instructions);
+				const { input } = selected;
 				binding = selected.binding;
 				this.assertSessionEpoch(key, epoch, sessionEpoch);
 				binding.writer = writer;
@@ -427,7 +428,7 @@ export class AntigravityRuntime {
 				const sendInstructions = binding.generation.tip.instructions === instructions
 					? undefined
 					: currentSystemInstructions(context) || undefined;
-				assertContextFits(model.contextWindow, binding.generation.tip.measured, conversation, sendInstructions);
+				assertContextFits(model.contextWindow, binding.generation.tip.measured, conversation, sendInstructions, binding);
 				const prompt = adaptPromptToCapabilities(
 					input.kind === "prompt" ? buildLivePrompt(input.live, sendInstructions) : buildContinuePrompt(sendInstructions),
 					binding.initialize,
@@ -466,12 +467,8 @@ export class AntigravityRuntime {
 				if (binding.abortRequested) throw abortError();
 				const usage = usageFromPrompt(response, model);
 				this.metrics.record(response, usage);
-				// agy reports exhaustion as an ordinary reply; fail it before the turn is recorded.
-				const quota = usage.totalTokens === 0 || response.stopReason === "refusal"
-					? quotaExhaustion(activeWriter.message.content.map((block) => block.type === "text" ? block.text : "").join(""))
-					: undefined;
-				if (quota) {
-					throw accountExhaustedError(binding.modelId, quota.resetAt);
+				if (usage.totalTokens === 0 || response.stopReason === "refusal") {
+					checkAccountNotice(binding.modelId, activeWriter.message);
 				}
 				const { record } = binding.generation;
 				const rebuilt = selected.route.history === "materialize";
@@ -571,7 +568,11 @@ export class AntigravityRuntime {
 			: { tokens: binding.contextUsed, count: binding.turn!.count + 1 };
 		const permission = binding.permission;
 		try {
-			assertContextFits(contextWindow, measured, conversation, undefined);
+			if (needsPromptImport(verdict.steering)) {
+				this.retireTurn(binding);
+				return false;
+			}
+			assertContextFits(contextWindow, measured, conversation, undefined, binding);
 			binding.writer = writer;
 			binding.turn = { ...binding.turn!, count: verdict.count, digest: verdict.digest, slice: undefined };
 			this.touchBinding(binding);
@@ -600,25 +601,32 @@ export class AntigravityRuntime {
 		nativeTools: NativeToolsMode,
 		options: SimpleStreamOptions,
 		writer: PiEventWriter,
-		tools: NonNullable<Context["tools"]>,
-		prior: ConversationMessage[],
+		context: Context,
+		conversation: ConversationMessage[],
 		claims: HistoryClaims,
 		instructions: string,
-	): Promise<{ binding: Binding; route: PromptHistory }> {
+	): Promise<{ binding: Binding; input: RequestInput; route: PromptHistory }> {
+		const tools = context.tools ?? [];
+		let input = partitionRequest(conversation);
 		const existing = this.resolvedBinding(key);
-		const miss = existing ? warmMiss(existing, this.permissionMode, nativeTools, tools, prior.length, claims, instructions) : null;
+		let miss = existing ? warmMiss(existing, this.permissionMode, nativeTools, tools, input.prior.length, claims, instructions) : null;
+		const promptInstructions = existing && !miss ? undefined : context.systemPrompt;
+		if (input.kind === "prompt" && needsPromptImport(input.live, promptInstructions)) {
+			input = { kind: "continue", prior: conversation };
+			if (existing) miss ??= "large-prompt";
+		}
 		if (existing) {
 			if (!miss) {
 				this.touchBinding(existing);
-				return { binding: existing, route: { history: "warm", reason: null, warmMiss: null } };
+				return { binding: existing, input, route: { history: "warm", reason: null, warmMiss: null } };
 			}
 			await this.dropBinding(key, existing);
 		}
 		const cwd = process.cwd();
 		const owner: HistoryOwner = persistent ? this.sync.ownerFor(options.sessionId!, cwd) : { kind: "api", sessionId: key, cwd };
-		const plan = await this.sync.plan({ owner, persistent, prior, claims, instructions, acpModelId });
+		const plan = await this.sync.plan({ owner, persistent, prior: input.prior, claims, instructions, acpModelId });
 		const binding = await this.createBinding({ key, acpModelId, nativeTools, apiKey: options.apiKey, writer, tools, owner, persistent, plan, signal: options.signal });
-		return { binding, route: { history: plan.kind, reason: plan.kind === "materialize" ? plan.reason : null, warmMiss: miss } };
+		return { binding, input, route: { history: plan.kind, reason: plan.kind === "materialize" ? plan.reason : null, warmMiss: miss } };
 	}
 
 	/** Cancels a parked prompt whose callbacks can no longer be delivered; its native records are never reused as-is. */
@@ -628,6 +636,7 @@ export class AntigravityRuntime {
 	}
 
 	private recordTurn(binding: Binding, ledger: TurnLedger, reply: AssistantMessage): void {
+		checkToolDeclarations(binding, this.sync);
 		try {
 			// With a usage update, the reply's total is that inference's context size.
 			this.sync.recordTurn(binding.generation, ledger, reply, binding.contextUsed === undefined ? undefined : reply.usage.totalTokens);
@@ -685,6 +694,7 @@ export class AntigravityRuntime {
 			connection = this.createConnection({
 				cwd: owner.cwd,
 				nativeTools: request.nativeTools,
+				workspaceSkillDirs: this.sync.registration(owner)?.workspaceSkillDirs,
 				mcpServer: projection.server,
 				handlers: {
 					onUpdate: (notification) => this.consumeUpdate(binding, notification),

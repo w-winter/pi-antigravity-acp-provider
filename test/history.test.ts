@@ -70,6 +70,14 @@ describe("request partitioning", () => {
 });
 
 describe("structured import", () => {
+	it("attaches oversized user text in full beside its image", () => {
+		const text = "π".repeat(100_000) + "TAIL";
+		const message = user([{ type: "text", text }, IMAGE]);
+		expect(importRecords([message])).toMatchObject([{ kind: "user", media: [
+			{ mimeType: "text/plain", data: Buffer.from(text).toString("base64") },
+			{ mimeType: IMAGE.mimeType, data: IMAGE.data },
+		] }]);
+	});
 	it("keeps assistant text and attributed thinking ahead of its calls, in order", () => {
 		const records = importRecords([assistant([
 			{ type: "text", text: "before" }, call("c1"), { type: "thinking", thinking: "after call" }, { type: "text", text: "after" },

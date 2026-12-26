@@ -1,9 +1,11 @@
 import { AntigravityAcpError } from "../acp/errors.js";
 import type { ContextMeasurement } from "../acp/session-store.js";
-import type { ConversationMessage } from "../history.js";
+import { importedAssistantText, type ConversationMessage } from "../history.js";
+import type { Binding } from "../turn.js";
 
-/** A fresh agy acp 1.6.2 session with Gemini Helium used about 12,100 tokens before any Pi tools. */
-const ANTIGRAVITY_BASE_TOKENS = 13_000;
+// Fresh sessions used about 12,100 tokens on Helium and 16,100 on Sonnet and Opus before Pi tools.
+const GEMINI_BASE_TOKENS = 13_000;
+const CLAUDE_BASE_TOKENS = 17_000;
 /**
  * Antigravity estimated imported prose at about one token per three bytes, 1.6 times the model's own count.
  * Code tokenizes at close to this rate, so it bounds content the model has not yet measured.
@@ -29,8 +31,10 @@ export function assertContextFits(
 	measured: ContextMeasurement | null,
 	conversation: readonly ConversationMessage[],
 	instructions: string | undefined,
+	binding: Pick<Binding, "modelId" | "bridge">,
 ): void {
-	const base = measured ? measured.tokens : ANTIGRAVITY_BASE_TOKENS;
+	const startup = binding.modelId.startsWith("claude-") ? CLAUDE_BASE_TOKENS : GEMINI_BASE_TOKENS;
+	const base = measured?.tokens ?? startup + bytesToTokens(binding.bridge?.declarationBytes ?? 0);
 	const added = estimateTokens(conversation.slice(measured?.count ?? 0)) + bytesToTokens(byteLength(instructions ?? ""));
 	const projected = base + added;
 	if (projected <= contextWindow) return;
@@ -45,9 +49,17 @@ function estimateTokens(messages: readonly ConversationMessage[]): number {
 	let images = 0;
 	let mediaTokens = 0;
 	for (const message of messages) {
+		if (message.role === "assistant") {
+			bytes += byteLength(importedAssistantText(message));
+			for (const block of message.content) {
+				if (block.type === "toolCall") bytes += byteLength(block.name) + byteLength(JSON.stringify(block.arguments));
+			}
+			continue;
+		}
 		if (message.role === "user" && message.antigravityMedia) {
-			const { seconds, mimeType } = message.antigravityMedia;
-			mediaTokens += Math.ceil(seconds * (mimeType.startsWith("audio/") ? AUDIO_TOKENS_PER_SECOND : VIDEO_TOKENS_PER_SECOND));
+			const media = message.antigravityMedia;
+			if (media.mimeType === "application/pdf") images += media.pages;
+			else mediaTokens += Math.ceil(media.seconds * (media.mimeType.startsWith("audio/") ? AUDIO_TOKENS_PER_SECOND : VIDEO_TOKENS_PER_SECOND));
 		}
 		if (!Array.isArray(message.content)) {
 			bytes += byteLength(message.content);
@@ -55,9 +67,7 @@ function estimateTokens(messages: readonly ConversationMessage[]): number {
 		}
 		for (const block of message.content) {
 			if (block.type === "text") bytes += byteLength(block.text);
-			else if (block.type === "toolCall") bytes += byteLength(block.name) + byteLength(JSON.stringify(block.arguments));
 			else if (block.type === "image") images += 1;
-			// Thinking is skipped: imported replies do not carry it, and measured history already counts native thoughts.
 		}
 	}
 	return bytesToTokens(bytes) + images * IMAGE_TOKENS + mediaTokens;

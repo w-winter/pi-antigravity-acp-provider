@@ -27,7 +27,11 @@ function setup() {
 	const host = fixture as ExtensionCommandContext & ExtensionToolContext;
 	const file = (name: string) => path.join(history.root, name);
 	// The CLI reads media metadata. File bytes below are opaque test markers.
-	pi.api.exec = vi.fn(async (_command: string, args: string[]) => {
+	pi.api.exec = vi.fn(async (command: string, args: string[]) => {
+		if (command === "qpdf") {
+			const valid = args.at(-1)?.endsWith("brief.pdf");
+			return { code: valid ? 0 : 2, stdout: valid ? "10\n" : "", stderr: "", killed: false, truncated: false };
+		}
 		const video = path.basename(args.at(-1)!) === "test video.mp4";
 		const probe = { streams: [{ codec_type: video ? "video" : "audio" }], format: { duration: "60", format_name: video ? "mov,mp4,m4a,3gp,3g2,mj2" : "wav" } };
 		return { code: 0, stdout: JSON.stringify(probe), stderr: "", killed: false, truncated: false };
@@ -35,7 +39,7 @@ function setup() {
 	pi.api.sendMessage = (message) => { manager.appendCustomMessageEntry(message.customType, message.content, message.display, message.details); };
 	registerAntigravityAcp(pi.api, undefined, history);
 	const attach = (name: string) => pi.commands.get("antigravity-acp")!.handler("attach " + name, host);
-	const request = () => pi.tools.get("attach_media")!.execute("call", { path: "a.wav" }, undefined, undefined, host);
+	const request = (path = "a.wav") => pi.tools.get("attach_media")!.execute("call", { path }, undefined, undefined, host);
 	async function projected(provider = "antigravity-acp") {
 		const messages = manager.buildSessionProjection().messages;
 		await pi.emit("context_with_system", { messages }, { ...ctx, model: { provider } });
@@ -49,6 +53,29 @@ function setup() {
 }
 
 describe("Antigravity attachments", () => {
+	it("sends a confirmed PDF, budgets its pages and replays its saved bytes only for Antigravity", async () => {
+		const { ctx, file, projected, request, attach, manager } = setup();
+		fs.writeFileSync(file("bad.pdf"), "not a PDF");
+		await attach("bad.pdf");
+		expect(manager.getEntries()).toEqual([]);
+		fs.writeFileSync(file("brief.pdf"), "original PDF");
+		const result = await request("brief.pdf");
+		expect(ctx.ui.confirm).toHaveBeenCalledOnce();
+		fs.writeFileSync(file("brief.pdf"), "changed");
+		const data = Buffer.from("original PDF").toString("base64");
+		expect(JSON.stringify(result)).not.toContain(data);
+		const messages = await projected();
+		const input = partitionRequest(messages);
+		if (input.kind !== "prompt") throw new Error("Missing attachment");
+		expect(buildLivePrompt(input.live, undefined)).toMatchObject([
+			{ type: "resource", resource: { mimeType: "application/pdf", blob: data } },
+			{ type: "text" },
+		]);
+		expect(importRecords(messages)).toMatchObject([{ kind: "user", media: [{ mimeType: "application/pdf", data }] }]);
+		expect(() => assertContextFits(20_000, null, messages, undefined, { modelId: "gemini-helium", bridge: undefined })).toThrow(/context window/u);
+		expect(JSON.stringify(await projected("pi-claude"))).not.toContain(data);
+	});
+
 	it("sends native audio and video in order and replays the original bytes after the file changes", async () => {
 		const { file, attach, projected, manager } = setup();
 		fs.writeFileSync(file("a.wav"), "audio bytes");
@@ -72,7 +99,7 @@ describe("Antigravity attachments", () => {
 			{ kind: "user", media: [{ mimeType: "audio/wav", data: audio }] },
 			{ kind: "user", media: [{ mimeType: "video/mp4", data: video }] },
 		]);
-		expect(() => assertContextFits(14_000, null, messages, undefined)).toThrow(/context window/u);
+		expect(() => assertContextFits(14_000, null, messages, undefined, { modelId: "gemini-helium", bridge: undefined })).toThrow(/context window/u);
 		const other = await projected("pi-claude");
 		expect(JSON.stringify(other)).not.toContain(audio);
 		expect(JSON.stringify(other)).not.toContain(video);

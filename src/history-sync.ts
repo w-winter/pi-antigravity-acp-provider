@@ -45,6 +45,7 @@ export type RuntimeIdentity =
 export interface NativeHistoryBackend {
 	identity(): RuntimeIdentity;
 	counts(nativeSessionId: string): NativeBoundary;
+	declaredTools(nativeSessionId: string, firstGenerator: number): ReadonlySet<string> | undefined;
 	needsUploadRelocation(nativeSessionId: string): boolean;
 	inspectSource(nativeSessionId: string): Promise<SourceInspection>;
 	materialize(request: MaterializeRequest, policy: NativeSessionPolicy, signal?: AbortSignal): Promise<void>;
@@ -72,6 +73,7 @@ export function createNativeHistoryBackend(
 				: { qualified: false, contractId: `unqualified:${contract.reason}`, reason: contract.reason };
 		},
 		counts: (id) => store.counts(id),
+		declaredTools: (id, firstGenerator) => store.declaredTools(id, firstGenerator),
 		needsUploadRelocation: (id) => store.needsUploadRelocation(id),
 		inspectSource: (id) => store.inspectSource(id),
 		async materialize(request, policy, signal) {
@@ -119,6 +121,8 @@ export interface PiSessionRegistration {
 	parentSessionFile: string | undefined;
 	/** Pi session this in-memory session was forked from. */
 	parentPiSessionId: string | undefined;
+	/** Directories of workspace skills advertised by the Pi host, absent for programmatic sessions. */
+	readonly workspaceSkillDirs?: readonly string[];
 	/** Shows a provider diagnostic in the registered session's UI. */
 	notify: ((message: string, level: "info" | "warning") => void) | undefined;
 }
@@ -195,10 +199,9 @@ export class HistorySync {
 			: { kind: "pi-memory", piSessionId: sessionId, cwd: registration.cwd };
 	}
 
-	notify(owner: HistoryOwner, message: string): void {
+	registration(owner: HistoryOwner): PiSessionRegistration | undefined {
 		const id = ownerPiSessionId(owner);
-		const notify = id ? this.registrations.get(id)?.notify : undefined;
-		notify?.(message, "info");
+		return id ? this.registrations.get(id) : undefined;
 	}
 
 	/** Chooses how the native history will come to hold exactly `prior`. */
@@ -274,7 +277,7 @@ export class HistorySync {
 			copiedMessages: state.record.source?.receiptCount ?? 0,
 			importedMessages: state.tip.count - (state.record.source?.receiptCount ?? 0),
 		});
-		if (diagnostic) this.notify(state.record.owner, diagnostic);
+		if (diagnostic) this.registration(state.record.owner)?.notify?.(diagnostic, "info");
 	}
 
 	recordNew(state: GenerationState): void {

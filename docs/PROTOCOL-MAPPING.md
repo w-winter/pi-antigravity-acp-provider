@@ -70,7 +70,7 @@ Do not pass `tools.core: []` or modify global Gemini configuration. MCP descript
 | text block | `{type:"text", text}` |
 | image block | `{type:"image", data, mimeType}` if advertised |
 | audio attachment | `{type:"audio", data, mimeType}` when `promptCapabilities.audio` is true |
-| video attachment | `{type:"resource", resource:{uri, mimeType, blob}}` when `promptCapabilities.embeddedContext` is true |
+| video or PDF attachment | `{type:"resource", resource:{uri, mimeType, blob}}` when `promptCapabilities.embeddedContext` is true |
 | unsupported media | visible stream error |
 
 Preserve user block order where meaningful. For Gemini's resolver and contextual clarity, provider-added reconstruction resource goes before final user text. Enforce total/base64 size limits before spawn/write.
@@ -91,6 +91,8 @@ ACP v1 prompt has no independent Pi-equivalent system role. On a fresh binding, 
 ```
 
 Only use it when `promptCapabilities.embeddedContext` is advertised; otherwise prepend a clearly delimited text section. Never resend it unchanged to a warm session.
+
+Antigravity combines text resources and user text into one message. If the combined content would exceed 191,985 bytes, the provider imports the user messages and sends the instructions with a continuation. A single oversized user message is attached as `text/plain` during import.
 
 ### Pi tool results
 

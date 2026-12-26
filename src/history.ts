@@ -9,7 +9,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import { createHash } from "node:crypto";
 
-import { MISSING_RESULT_TEXT, needsResultAttachment } from "./acp/native-contract.js";
+import { MAX_USER_TEXT_BYTES, MISSING_RESULT_TEXT, needsResultAttachment } from "./acp/native-contract.js";
 import type { ImportCall, ImportMedia, ImportRecord } from "./acp/native-history.js";
 import { validateMedia, type AntigravityUserMessage } from "./media.js";
 import { PERMISSION_TOOL_NAME } from "./constants.js";
@@ -24,7 +24,7 @@ export type ConversationMessage = AntigravityUserMessage | AssistantMessage | To
 export type RequestInput =
 	/** Ends with a run of new user messages, sent together as one live prompt. */
 	| { kind: "prompt"; prior: ConversationMessage[]; live: AntigravityUserMessage[] }
-	/** Ends with assistant or tool-result history and needs a bridge-authored continuation input. */
+	/** The entire selection is imported, including any input too long for a single live prompt. */
 	| { kind: "continue"; prior: ConversationMessage[] };
 
 const CLAIM_VERSION = "pi-antigravity-history-v1";
@@ -199,20 +199,31 @@ function userRecord(message: AntigravityUserMessage): ImportRecord {
 		const { mimeType, data } = message.antigravityMedia;
 		media.push({ mimeType, data });
 	}
-	if (!Array.isArray(message.content)) return { kind: "user", texts: [message.content], media };
-	const texts = message.content.flatMap((block) => block.type === "text" ? [block.text] : []);
-	return { kind: "user", texts, media: [...media, ...images(message.content)] };
+	const texts = Array.isArray(message.content)
+		? message.content.flatMap(block => block.type === "text" ? [block.text] : [])
+		: [message.content];
+	if (Array.isArray(message.content)) media.push(...images(message.content));
+	const text = texts.join("\n");
+	if (Buffer.byteLength(text) > MAX_USER_TEXT_BYTES) {
+		media.unshift({ mimeType: "text/plain", data: Buffer.from(text).toString("base64") });
+		return { kind: "user", texts: ["My complete message is attached as text/plain."], media };
+	}
+	return { kind: "user", texts, media };
 }
 
-function assistantRecord(message: AssistantMessage, calls: ImportCall[]): ImportRecord {
-	const text = message.content.flatMap((block) => {
+/** Text written to a rebuilt reply, including the attribution for each non-redacted thought. */
+export function importedAssistantText(message: AssistantMessage): string {
+	return message.content.flatMap((block) => {
 		if (block.type === "text") return block.text ? [block.text] : [];
 		if (block.type === "thinking") {
 			return block.thinking && !block.redacted ? [`[Pi recorded thinking from ${message.provider}]\n${block.thinking}`] : [];
 		}
 		return [];
 	}).join("\n");
-	return { kind: "assistant", text, calls, failed: message.stopReason === "error" || message.stopReason === "aborted" };
+}
+
+function assistantRecord(message: AssistantMessage, calls: ImportCall[]): ImportRecord {
+	return { kind: "assistant", text: importedAssistantText(message), calls, failed: message.stopReason === "error" || message.stopReason === "aborted" };
 }
 
 function orphanNote(message: ToolResultMessage): ImportRecord {

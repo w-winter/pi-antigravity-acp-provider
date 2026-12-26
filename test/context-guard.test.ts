@@ -65,6 +65,30 @@ function expectOverflow(reply: AssistantMessage): void {
 }
 
 describe("context window guard", () => {
+	it("budgets visible thinking when importing a reply, but not redacted thinking", async () => {
+		const { runtime, calls } = setup();
+		const original = await turn(runtime, [user("usage set 1000")], "original");
+		const imported = (redacted: boolean): AssistantMessage => ({
+			...original, provider: "anthropic",
+			content: [{ type: "thinking", thinking: filler(WINDOW), redacted }, { type: "text", text: "Done." }],
+		});
+		const prompts = calls("session/prompt");
+		expectOverflow(await turn(runtime, [user("task"), imported(false), user("next")], "import"));
+		expect(calls("session/prompt")).toBe(prompts);
+		expect((await turn(runtime, [user("task"), imported(true), user("next")], "redacted")).stopReason).toBe("stop");
+	});
+
+	it("reserves the model's startup context and Pi tool declarations before measuring a fresh session", async () => {
+		const { runtime, calls } = setup();
+		const claude = { ...model, id: "claude-sonnet-5-5" };
+		const options = { apiKey: "test-key", sessionId: "claude-startup" };
+		const messages = [user(filler(15_000))];
+		expectOverflow(await drain(runtime.stream(claude, { messages }, options)));
+		const largeTools = [{ ...tools[0]!, description: filler(4_000) }];
+		expectOverflow(await drain(runtime.stream(model, { messages, tools: largeTools }, { ...options, sessionId: "large-tools" })));
+		expect(calls("session/prompt")).toBe(0);
+	});
+
 	it("reserves agy's startup tokens before the first measurement", async () => {
 		const { runtime, calls } = setup();
 		expectOverflow(await turn(runtime, [user(filler(WINDOW - 12_000))], "fresh"));

@@ -29,6 +29,32 @@ const model: Model<"antigravity-acp"> = {
 };
 
 describe("AntigravityRuntime", () => {
+	it("runs account operations on the standard agent outside the project", async () => {
+		const history = testHistory();
+		const log = path.join(history.root, "account.jsonl");
+		const runtime = new AntigravityRuntime(
+			options => new AntigravityAcpConnection({
+				...options, command: process.execPath, args: [fakeAgent, "account"],
+				env: { ...process.env, FAKE_AGENT_LOG_FILE: log },
+			}), "default", history,
+		);
+		try {
+			await runtime.account.discoverModels("test-key");
+			await runtime.account.loginGoogle();
+			await runtime.account.verifyApiKey("test-key");
+			await runtime.account.logout();
+			const events = fs.readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+			const starts = events.filter(event => event.method === "initialize");
+			expect(starts.map(event => event.nativeTools)).toEqual(["all", "all", "all", "all"]);
+			for (const event of events.filter(event => event.cwd)) {
+				expect(fs.realpathSync(event.cwd)).not.toBe(fs.realpathSync(process.cwd()));
+			}
+		} finally {
+			await runtime.close();
+			fs.rmSync(history.root, { recursive: true, force: true });
+		}
+	});
+
 	it("discovers and runs models on a config-options-only ACP server", async () => {
 		const runtime = new AntigravityRuntime(
 			(options) => new AntigravityAcpConnection({ ...options, command: process.execPath, args: [fakeAgent, "config-options"] }),

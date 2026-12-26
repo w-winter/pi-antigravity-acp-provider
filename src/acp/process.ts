@@ -33,6 +33,7 @@ export interface AntigravityProcessOptions {
 	/** The requested policy is fixed for this process lifetime. */
 	permissionMode?: PermissionMode;
 	nativeTools?: NativeToolsMode;
+	workspaceSkillDirs?: readonly string[] | undefined;
 	mcpServer?: PrivateMcpServer | undefined;
 	entryPath?: string;
 	command?: string;
@@ -172,7 +173,9 @@ export class AntigravityProcess {
 		});
 
 		const env = applyDefaultTlsEnvironment(applyAcpProxyEnvironment(options.env ?? process.env));
-		env.PI_ANTIGRAVITY_NATIVE_TOOLS = options.nativeTools ?? "none";
+		env.PI_ANTIGRAVITY_NATIVE_TOOLS = options.nativeTools ?? "all";
+		if (options.workspaceSkillDirs?.length) env.PI_ANTIGRAVITY_SKILLS_CONFIG = JSON.stringify({ exclude: options.workspaceSkillDirs });
+		else delete env.PI_ANTIGRAVITY_SKILLS_CONFIG;
 		env.PI_ANTIGRAVITY_PERMISSION_MODE = options.permissionMode ?? "default";
 		env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
 		env.AGY_CLI_AUTO_COMPACT_OVERRIDE = String(AGY_COMPACTION_LIMIT);

@@ -33,6 +33,10 @@ export class FakeNativeHistory implements NativeHistoryBackend {
 		return this.boundaries.get(id) ?? { steps: 0, generators: 0, executors: 0 };
 	}
 
+	declaredTools(): ReadonlySet<string> | undefined {
+		return undefined;
+	}
+
 	/** Simulates records a runtime process appended, such as an interrupted turn's partial output. */
 	write(id: string, steps = 1): void {
 		const boundary = this.counts(id);

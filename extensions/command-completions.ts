@@ -7,7 +7,7 @@ const SUBCOMMANDS = [
 	{ name: "logout", description: "Sign out of Antigravity and clear saved conversation records" },
 	{ name: "permissions", description: "Configure permission mode", options: ["default", "auto-edit", "yolo"] },
 	{ name: "tool-activity", description: "Configure tool progress display", options: ["off", "compact", "full"] },
-	{ name: "attach", description: "Attach a local audio or video file to the next prompt" },
+	{ name: "attach", description: "Attach a local PDF, audio or video file to the next prompt" },
 ] as const;
 
 export function completeAntigravityArguments(prefix: string) {

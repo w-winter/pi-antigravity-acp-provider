@@ -11,13 +11,13 @@ import { Value } from "typebox/value";
 import type { AntigravityAcpConnection } from "./acp/connection.js";
 import type { WarmMiss } from "./acp/history-events.js";
 import { AntigravityAcpError } from "./acp/errors.js";
-import type { AntigravitySessionOptions } from "./acp/native-tools.js";
+import { declaredPiTool, type AntigravitySessionOptions } from "./acp/native-tools.js";
 import type { HttpMcpServer } from "./acp/process.js";
 import { sessionModes, type AcpNewSessionResponse, type SessionState } from "./acp/session-state.js";
 import type { NativeToolsMode, PermissionMode } from "./config.js";
 import { PERMISSION_RESULT_KIND, PERMISSION_TOOL_NAME } from "./constants.js";
 import type { HistoryClaims } from "./history.js";
-import type { ContinuationVerdict, GenerationState, TurnLedger } from "./history-sync.js";
+import type { ContinuationVerdict, GenerationState, HistorySync, TurnLedger } from "./history-sync.js";
 import { PiMcpBridge, piToolFingerprint, planToolProjection, type PiToolInvocation, type ToolOmission } from "./mcp/bridge.js";
 import { adaptPromptToCapabilities, buildLivePrompt } from "./stream/context.js";
 import type { PiEventWriter } from "./stream/pi-events.js";
@@ -345,6 +345,28 @@ export async function restoreSession(
 /** The harness reports an inconsistent materialized identity only when the first input reaches it. */
 export function identityRejected(binding: Binding | undefined): boolean {
 	return /cascade ID mismatch/u.test(binding?.connection.process.stderrTail ?? "");
+}
+
+/** agy can drop tools after accepting the bridge's list. Report changes without invalidating the reply. */
+export function checkToolDeclarations(binding: Binding, sync: HistorySync): void {
+	const { bridge, generation: { record, tip } } = binding;
+	if (!bridge || bridge.empty) return;
+	try {
+		const names = sync.history.native.declaredTools(record.nativeSessionId, tip.boundary.generators);
+		if (!names) return;
+		const missing = bridge.piToolNames.filter(name => !names.has(declaredPiTool(name)));
+		const previous = new Set(binding.omittedTools.map(tool => tool.name));
+		binding.omittedTools = [...bridge.omissions, ...missing.map(name => ({ name, reason: "not declared by agy" }))];
+		const added = missing.filter(name => !previous.has(name));
+		if (added.length) {
+			sync.registration(record.owner)?.notify?.("Antigravity omitted these Pi tools from the model request: " + added.join(", ") +
+				". Check tool schemas and the 20,000-token customization budget.", "warning");
+		}
+	} catch (error) {
+		sync.events.append("warning", "tool-declarations", {
+			nativeSessionId: record.nativeSessionId, code: error instanceof AntigravityAcpError ? error.code : "unknown",
+		});
+	}
 }
 
 /** Pi tools the agent can call over the loopback MCP bridge, and the ones it cannot. */

@@ -35,7 +35,9 @@ Pi keeps the terminal, the tools and the session history. Antigravity runs the m
                                           Gemini and Claude models
 ```
 
-Each `agy acp` process gets a private, temporary view of `~/.gemini`. It links your sign-in and the rest of that directory, but leaves out your `mcp_config.json`, `agy` hooks and custom agents, and holds the provider's own versions of them instead. It also leaves out the global rules (`AGENTS.md`, `GEMINI.md`) and skills in `~/.gemini/config`, because Pi sends its own instructions and skill list. Standalone `agy` reads `~/.gemini` directly and still uses them.
+Each `agy acp` process gets a temporary view of `~/.gemini`. It uses your sign-in but has its own MCP configuration, hooks and custom agents. Pi supplies the global instructions and skill list. The provider leaves the global rules and skills in `~/.gemini/config` out of this view and excludes workspace skills under `.agents/skills/` that Pi already lists. Standalone `agy` still reads your configuration directly.
+
+Antigravity reads the real project directory during chats, so it can also load a project's `AGENTS.md` as a workspace rule. Model discovery and sign-in use a separate directory and the standard agent.
 
 ### One turn, with a tool call
 
@@ -81,9 +83,9 @@ The provider gives Pi a **766,000-token context window** and sets `AGY_CLI_AUTO_
 
 Pi can compact between a tool call and the model's next reply. When that happens, the provider cancels the waiting Antigravity prompt and continues from Pi's summary and the messages Pi kept, including any completed tool results.
 
-The provider also checks every prompt and every set of tool results before sending them. It adds an estimate of the new content to Antigravity's own token count for the history that the conversation already holds. When the total would pass 766,000 tokens, the request fails with a context-overflow error, and Pi compacts and retries. The conversation then continues from Pi's summary, or your compaction extension's, rather than Antigravity's. The estimate counts one token per three bytes of text. It can overestimate prose and underestimate dense strings of digits. Antigravity has no count yet for messages added to a rebuilt conversation, so the provider estimates those the same way. A rebuilt conversation can therefore compact somewhat sooner than one that Antigravity has already counted.
+The provider also checks every prompt and every set of tool results before sending them. It adds an estimate of the new content to Antigravity's own token count for the history that the conversation already holds. When the total would pass 766,000 tokens, the request fails with a context-overflow error, and Pi compacts and retries. The conversation then continues from Pi's summary, or your compaction extension's, rather than Antigravity's. The estimate counts one token per three bytes of text, including any thinking that Pi imports as text. Until Antigravity reports usage, the provider also estimates the cost of the agent prompt and Pi tool declarations. It can overestimate prose and underestimate dense strings of digits. Antigravity has no count yet for messages added to a rebuilt conversation, so the provider estimates those the same way. A rebuilt conversation can therefore compact somewhat sooner than one that Antigravity has already counted.
 
-Antigravity can also cut off the end of a single user message. In a separate test, `agy acp` 1.5.30 kept 191,985 bytes of a 220,000-byte message. Pi's session instructions also take space when they accompany your request. For long inputs, save the text to a file and ask the model to read it in sections.
+Antigravity limits a single user message to 191,985 bytes of text, including any Pi instructions sent with it. If the combined text would exceed that limit, the provider adds the user messages to the conversation first and sends a short continuation. It attaches any individual message over the limit as plain text. The full text counts toward the context window.
 
 ## Install
 
@@ -137,7 +139,7 @@ Set `PI_ANTIGRAVITY_ACP_OAUTH_MODE=manual` to force this flow, or `PI_ANTIGRAVIT
 - Keep, discourage, deny or remove Antigravity's built-in tools, and choose whether a custom agent runs.
 - Read Antigravity quota without a model turn, from a command or from other extensions.
 
-### Attach audio or video
+### Attach PDFs, audio or video
 
 Select an Antigravity model and run `/antigravity-acp attach` once per file. Then send your question as a normal message. The entire argument is the path, including any spaces. For example:
 
@@ -147,7 +149,9 @@ Select an Antigravity model and run `/antigravity-acp attach` once per file. The
 Which screen changes happen before the narrator mentions the settings menu?
 ```
 
-Attachments require `ffprobe` from FFmpeg on `PATH`. The provider checks the stream type and duration locally and sends the original bytes. It accepts WAV, MP3, M4A, AAC, FLAC, OGG, MP4, MOV and WebM files up to 20 MiB each. The complete ACP request, including base64 data, must fit in 32 MiB. The selected model determines which formats it can interpret.
+For a PDF, install `qpdf` on `PATH` and use a file that opens without a password. For example, run `/antigravity-acp attach ~/Downloads/brief.pdf` and ask about a page. Audio and video require `ffprobe` from FFmpeg. Supported formats are PDF, WAV, MP3, M4A, AAC, FLAC, OGG, MP4, MOV and WebM.
+
+The provider checks the page count or duration locally and sends the original bytes. Each file can be up to 20 MiB. The complete ACP request, including base64 data, must fit in 32 MiB. The selected model determines which formats it can interpret.
 
 The model can also request a file with `attach_media`. Pi asks you to confirm the path before upload, even in `yolo` mode. Antigravity's built-in tools follow the separate [native tool policy](#antigravitys-built-in-tools).
 
@@ -167,6 +171,8 @@ Settings live in `$PI_CODING_AGENT_DIR/antigravity-acp-provider/config.json`, wh
 Records of the Antigravity conversations each Pi session uses are saved beside the config in `native-sessions.json`, with receipts in `native-history/` and a log of history operations in `history-events.jsonl`.
 
 ### Antigravity's built-in tools
+
+Antigravity can omit Pi tools when their schemas and other customizations exceed its 20,000-token budget. After a completed turn, the provider checks the tools in the last model request and warns you about newly missing tools. Run `/antigravity-acp doctor` to see which tools are missing. Check their schemas or disable tools you don't need.
 
 `nativeTools` controls Antigravity's built-in tools, such as `run_command`, `read_file`, `edit_file`, `invoke_subagent` and `search_web`, and chooses which Antigravity agent runs:
 
@@ -259,7 +265,9 @@ If the ACP prompt ends while Pi is still executing a tool, the provider releases
 
 The provider keeps up to four idle Antigravity processes for reuse, each for five minutes. A process with a running prompt or an open tool or permission request stays open until that work ends. A closed process's conversation can be restored later.
 
-System instructions travel separately from conversation history. Instructions larger than 256 KiB of UTF-8 fail with an error instead of being shortened. ACP has no mid-prompt system-update request, so an instruction change received with tool or permission results finishes the existing prompt under its original instructions. The next prompt rebuilds the selected history and sends the new instructions with it.
+System instructions travel separately from conversation history. If the instructions alone cannot fit alongside the short continuation, Pi reports an error and asks you to shorten them. ACP has no mid-prompt system-update request, so an instruction change received with tool or permission results finishes the existing prompt under its original instructions. The next prompt rebuilds the selected history and sends the new instructions with it.
+
+If Antigravity requests account verification, Pi reports an authentication error. Open `agy`, complete verification and retry the request in Pi.
 
 When Antigravity reports that the account's quota is exhausted, the turn ends with `stopReason: "error"` and `Antigravity quota exceeded for <model>. Resets at <ISO 8601 time>.` (the reset part is omitted when Antigravity gives none). Pi does not retry quota errors automatically. The model path can also refuse requests with HTTP 429 `RESOURCE_EXHAUSTED` while plan usage looks healthy. Antigravity then retries indefinitely. The provider tolerates two such retries per inference and 15 seconds of announced retry delay in total, then fails the turn with a `quota` error that reports the retry count and next delay, and closes the agent process so the retry loop stops.
 
@@ -318,7 +326,7 @@ Upstream also has capabilities that this fork has not incorporated:
 - A separate Google login for each Pi profile.
 - Answering Antigravity's own question prompts through Pi's selectors and text inputs.
 - An early Pi `start` event before runtime setup, and private debug logs of phase timings under `PI_ANTIGRAVITY_ACP_DEBUG=1`.
-- A configurable `contextWindow`, and a `utility-cwd/` working directory for model discovery, quota and sign-in sessions.
+- A configurable `contextWindow`.
 
 ## License
 

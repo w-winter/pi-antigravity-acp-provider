@@ -80,6 +80,37 @@ async function toolExchange(runtime: AntigravityRuntime, sessionId: string): Pro
 }
 
 describe("session branching", () => {
+	it("warns when agy omits a bridged tool, then clears the omission when the declaration returns", async () => {
+		const { runtime, history } = setup();
+		const notify = vi.fn();
+		register(runtime, { piSessionId: "declarations", notify });
+		history.native.declaredTools = () => new Set(["read_file"]);
+		const messages = [user("a")];
+		const reply = await turn(runtime, messages, "declarations");
+		expect(reply.stopReason).toBe("stop");
+		expect(notify).toHaveBeenCalledWith(expect.stringContaining("echo"), "warning");
+		expect((await runtime.snapshot()).processes[0]?.omittedTools).toMatchObject([{ name: "echo" }]);
+		messages.push(reply, user("b"));
+		const next = await turn(runtime, messages, "declarations");
+		expect(notify).toHaveBeenCalledTimes(1);
+		history.native.declaredTools = () => new Set(["mcp_pi-bridge_pi_echo"]);
+		await turn(runtime, [...messages, next, user("c")], "declarations");
+		expect((await runtime.snapshot()).processes[0]?.omittedTools).toEqual([]);
+		expect(generations(history, "declarations")).toHaveLength(1);
+	});
+
+	it("reports account verification as an auth error without recording a reply or rejecting a model's quote", async () => {
+		const { runtime, history } = setup();
+		register(runtime, { piSessionId: "hold" });
+		const refused = await turn(runtime, [user("verification hold")], "hold");
+		expect(refused.stopReason).toBe("error");
+		expect(refused.errorMessage).toMatch(/verify your account/iu);
+		expect(refused.diagnostics).toMatchObject([{ error: { code: "auth" } }]);
+		expect(history.catalog.receipts(generations(history, "hold")[0]!.nativeSessionId)).toHaveLength(0);
+		const quoted = await turn(runtime, [user("quote verification notice")], "hold");
+		expect(quoted.stopReason).toBe("stop");
+	});
+
 	it("logs the native history decision and measured cache use for each turn, not each Pi tool slice", async () => {
 		const { runtime, history } = setup();
 		register(runtime, { piSessionId: "parent" });
@@ -292,6 +323,39 @@ describe("session branching", () => {
 		expect(copied.stopReason).toBe("stop");
 		const owner = (await runtime.snapshot()).processes.find((process) => process.key === "sid:owner");
 		expect(owner?.waitingForPermission).toBe(true);
+	});
+
+	it("imports a long request only when combining it with new Pi instructions would clip it", async () => {
+		const { runtime, history } = setup();
+		const options = { sessionId: "warm-long", apiKey: "test-key" };
+		const systemPrompt = "Rules. ".repeat(5_000);
+		const start = user("π".repeat(85_000));
+		const first = await drain(runtime.stream(model, { systemPrompt, messages: [start] }, options));
+		expect(first.stopReason).toBe("stop");
+		expect(history.native.materialized[0]?.records).toMatchObject([{ kind: "user", texts: [start.content] }]);
+		const long = user("x".repeat(170_000), 2);
+		const next = await drain(runtime.stream(model, { systemPrompt, messages: [start, first, long] }, options));
+		expect(next.stopReason).toBe("stop");
+		expect(history.native.materialized).toHaveLength(1);
+	});
+
+	it("continues from an oversized steering message and the recorded tool result instead of clipping the message", async () => {
+		const { runtime, history } = setup();
+		const id = "long-steering";
+		const prompt = user("use bridge");
+		const slice = await turn(runtime, [prompt], id);
+		const call = slice.content.find(block => block.type === "toolCall");
+		if (!call) throw new Error("Missing tool call");
+		const text = "x".repeat(200_000) + "TAIL";
+		const reply = await turn(runtime, [prompt, slice,
+			{ role: "toolResult", toolCallId: call.id, toolName: call.name, content: [{ type: "text", text: "done" }], isError: false, timestamp: 2 },
+			user(text, 3),
+		], id);
+		expect(reply.stopReason).toBe("stop");
+		expect(history.native.materialized[0]?.records.slice(-2)).toMatchObject([
+			{ kind: "result", text: "done" },
+			{ kind: "user", media: [{ mimeType: "text/plain", data: Buffer.from(text).toString("base64") }] },
+		]);
 	});
 
 	it.each(["accept", "reject", "abort"])("sends steering as user input while the MCP call is parked (%s)", async (outcome) => {

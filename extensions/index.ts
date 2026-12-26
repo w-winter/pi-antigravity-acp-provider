@@ -144,9 +144,18 @@ export function registerAntigravityAcp(
 	}
 
 	pi.on("model_select", (event) => syncProviderTools(event.model.provider));
+	let workspaceSkillDirs: string[] = [];
 	pi.on("before_agent_start", (event, ctx) => {
 		const options = event.systemPromptOptions;
 		options.selectedTools = providerLoadout(options.selectedTools, ctx.model?.provider);
+		if (ctx.model?.provider !== provider.id) return;
+		const prompt = event.systemPrompt;
+		workspaceSkillDirs = options.skills.flatMap(skill => {
+			// agy may discover the same directory through both the symlinked and physical workspace paths.
+			const start = skill.baseDir.lastIndexOf("/.agents/skills/");
+			if (start < 0 || skill.sourceInfo.scope !== "project" || skill.disableModelInvocation || !prompt.includes(skill.filePath)) return [];
+			return [skill.baseDir.slice(start)];
+		});
 	});
 
 	const commandDefinition = {
@@ -347,6 +356,7 @@ export function registerAntigravityAcp(
 			cwd: ctx.cwd,
 			parentSessionFile: manager.getHeader()?.parentSession,
 			parentPiSessionId: inMemoryParent,
+			get workspaceSkillDirs() { return workspaceSkillDirs; },
 			notify: (message, level) => ctx.ui.notify(message, level),
 		});
 	});

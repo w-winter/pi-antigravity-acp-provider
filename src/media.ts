@@ -13,20 +13,22 @@ import { PROVIDER_ID } from "./models.js";
 
 export const ATTACH_MEDIA = "attach_media";
 const MEDIA_MESSAGE = "antigravity-acp:media";
-const MAX_MEDIA_BYTES = 20 * 1024 * 1024; // agy acp 1.6.2's inline media limit
-const MIME_TYPES = {
+const MAX_MEDIA_BYTES = 20 * 1024 * 1024; // agy acp's inline media limit
+const CLIP_TYPES = {
 	wav: "audio/wav", mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", flac: "audio/flac", ogg: "audio/ogg",
 	mp4: "video/mp4", mov: "video/quicktime", webm: "video/webm",
 } as const;
+const MIME_TYPES = { ...CLIP_TYPES, pdf: "application/pdf" } as const;
 const PROBE = z.object({
 	streams: z.array(z.object({ codec_type: z.string() })),
 	format: z.object({ duration: z.coerce.number().positive() }),
 });
-const MEDIA = z.object({
-	mimeType: z.enum(Object.values(MIME_TYPES)),
-	data: z.string().min(1).max(4 * Math.ceil(MAX_MEDIA_BYTES / 3)),
-	seconds: z.number().positive(),
-});
+const DATA = z.string().min(1).max(4 * Math.ceil(MAX_MEDIA_BYTES / 3));
+const PAGE_COUNT = z.number().int().positive();
+const MEDIA = z.discriminatedUnion("mimeType", [
+	z.object({ mimeType: z.enum(Object.values(CLIP_TYPES)), data: DATA, seconds: z.number().positive() }),
+	z.object({ mimeType: z.literal(MIME_TYPES.pdf), data: DATA, pages: PAGE_COUNT }),
+]);
 export type MediaAttachment = z.infer<typeof MEDIA>;
 
 /** Only Antigravity's request carries the bytes saved with this Pi custom message. */
@@ -41,7 +43,15 @@ export function validateMedia(message: UserMessage): void {
 export function mediaBlock(media: MediaAttachment): ContentBlock {
 	const { mimeType, data } = media;
 	if (mimeType.startsWith("audio/")) return { type: "audio", mimeType, data };
-	return { type: "resource", resource: { uri: `urn:pi:antigravity-acp:video/${crypto.randomUUID()}`, mimeType, blob: data } };
+	const kind = mimeType === MIME_TYPES.pdf ? "pdf" : "video";
+	return { type: "resource", resource: { uri: `urn:pi:antigravity-acp:${kind}/${crypto.randomUUID()}`, mimeType, blob: data } };
+}
+
+async function pdfPages(pi: ExtensionAPI, file: string, signal?: AbortSignal): Promise<number> {
+	const result = await pi.exec("qpdf", ["--show-npages", file], signal ? { signal } : undefined);
+	const pages = PAGE_COUNT.safeParse(Number(result.stdout.trim()));
+	if (result.code !== 0 || !pages.success) throw new Error("Cannot inspect PDF. Check that it opens without a password and qpdf is on PATH.");
+	return pages.data;
 }
 
 async function probeDuration(pi: ExtensionAPI, file: string, mimeType: string, signal?: AbortSignal): Promise<number> {
@@ -75,13 +85,16 @@ export async function attachMedia(
 	try {
 		const stat = await handle.stat();
 		if (!stat.isFile() || !stat.size || stat.size > MAX_MEDIA_BYTES) throw new Error("Select a nonempty media file up to 20 MiB.");
-		const seconds = await probeDuration(pi, file, mimeType, signal);
+		const metadata = mimeType === MIME_TYPES.pdf
+			? { mimeType, pages: await pdfPages(pi, file, signal) }
+			: { mimeType, seconds: await probeDuration(pi, file, mimeType, signal) };
+		signal?.throwIfAborted();
 		const bytes = Buffer.alloc(stat.size);
 		const { bytesRead } = await handle.read(bytes);
 		if (bytesRead !== stat.size || (await handle.stat()).mtimeMs !== stat.mtimeMs) throw new Error("Media changed during attachment. Try again.");
 		signal?.throwIfAborted();
 		const content = `Antigravity attachment: ${path.basename(file)} (${mimeType})`;
-		const details: MediaAttachment = { mimeType, data: bytes.toString("base64"), seconds };
+		const details: MediaAttachment = { ...metadata, data: bytes.toString("base64") };
 		// agy omits audio in MCP results. Pi queues this message after the tool result for native ACP steering.
 		pi.sendMessage({ customType: MEDIA_MESSAGE, content, display: true, details });
 		return content;
@@ -94,7 +107,7 @@ export function registerMedia(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: ATTACH_MEDIA,
 		label: "Attach media",
-		description: "Ask the user to attach a local audio or video file to this Antigravity turn. Use only for files the user wants analyzed.",
+		description: "Ask the user to attach a local PDF, audio or video file to this Antigravity turn. Use only for files the user wants analyzed.",
 		parameters: Type.Object({ path: Type.String({ minLength: 1 }) }),
 		exposure: "model-only",
 		defaultActive: false,
