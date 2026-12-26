@@ -75,7 +75,7 @@ Antigravity keeps each conversation in its own database under `~/.gemini/pi-anti
 
 Pi records the text, tool calls and results of Antigravity's replies. A native copy also preserves Antigravity's thoughts and built-in tool steps. If a matching conversation cannot be copied, Pi shows a notice and the provider imports the affected messages from Pi's history. A parallel tool batch imported this way lists its results in call order, followed by any messages you sent while the tools ran.
 
-The provider uses `agy` 1.6.4 on Apple silicon macOS. After a runtime upgrade, the first prompt in each existing session rebuilds the selected history from Pi because the provider only copies native records from the same storage version. `/antigravity-acp doctor` shows the runtime and the most recent history operation.
+The provider uses `agy` 1.6.4 on Apple silicon macOS. After updating the provider, run `/reload` in each open Pi session. If the upgrade changes the runtime, the first prompt rebuilds the selected history from Pi because the provider only copies native records from the same storage version. `/antigravity-acp doctor` shows the runtime and the most recent history operation.
 
 ### Context window and compaction
 

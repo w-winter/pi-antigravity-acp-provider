@@ -20,7 +20,8 @@ export function installQualifiedCli(home: string, content: string): string {
 	const binary = path.join(root, "versions", QUALIFIED_CLI_RELEASE.binarySha256, "agy");
 	fs.mkdirSync(path.dirname(binary), { recursive: true, mode: 0o700 });
 	fs.writeFileSync(binary, content, { mode: 0o700 });
-	fs.writeFileSync(path.join(root, "selected.json"), JSON.stringify(QUALIFIED_CLI_RELEASE.binarySha256), { mode: 0o600 });
+	const selection = path.join(root, `selected-${QUALIFIED_CLI_RELEASE.contractId}.json`);
+	fs.writeFileSync(selection, JSON.stringify(QUALIFIED_CLI_RELEASE.binarySha256), { mode: 0o600 });
 	return binary;
 }
 

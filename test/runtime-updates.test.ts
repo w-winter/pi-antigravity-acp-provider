@@ -83,7 +83,7 @@ describe("CLI updates through the provider facade", () => {
 
 	it("propagates failed installation without creating a selected runtime", async () => {
 		await expect(updateAntigravityAcpRuntime()).rejects.toThrow(/SHA-512/);
-		expect(fs.existsSync(path.join(home, ".local", "opt", "pi-antigravity-acp", "selected.json"))).toBe(false);
+		expect(fs.existsSync(binary)).toBe(false);
 	});
 
 	it("preserves a working CLI when an explicit latest check fails", async () => {

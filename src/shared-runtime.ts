@@ -1,5 +1,6 @@
 import type { Provider } from "@earendil-works/pi-ai";
 
+import { QUALIFIED_CLI_RELEASE } from "./acp/cli-runtime.js";
 import { loadConfig } from "./config.js";
 import { PACKAGE_VERSION } from "./constants.js";
 import { createAntigravityProvider } from "./provider.js";
@@ -27,10 +28,12 @@ const KEY = Symbol.for("pi-antigravity-acp:runtime");
 const slots = globalThis as unknown as Record<symbol, SharedRuntime | undefined>;
 // 4: workspace skill exclusions and model-request tool diagnostics.
 const STATE_REVISION = 4;
+// This fork can upgrade agy without changing its npm package version.
+const RUNTIME_VERSION = `${PACKAGE_VERSION}:${QUALIFIED_CLI_RELEASE.contractId}`;
 
 export function acquireSharedRuntime(connectionFactory?: AntigravityConnectionFactory, history?: RuntimeHistory): SharedRuntime {
 	let shared = slots[KEY];
-	if (shared?.version !== PACKAGE_VERSION || shared.revision !== STATE_REVISION) {
+	if (shared?.version !== RUNTIME_VERSION || shared.revision !== STATE_REVISION) {
 		// A different package version or state revision never shares; an unreferenced old stack would otherwise leak.
 		if (shared && shared.refs === 0) void shared.runtime.close();
 		const config = loadConfig();
@@ -41,7 +44,7 @@ export function acquireSharedRuntime(connectionFactory?: AntigravityConnectionFa
 			runtime,
 			provider: createAntigravityProvider(runtime).provider,
 			refs: 0,
-			version: PACKAGE_VERSION,
+			version: RUNTIME_VERSION,
 			revision: STATE_REVISION,
 			forkSources: new WeakMap(),
 			announcedReleases: new Set(),

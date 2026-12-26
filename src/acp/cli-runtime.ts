@@ -44,7 +44,7 @@ interface InstalledCliRuntime {
 	binarySha256: string;
 }
 
-const SELECTED_SHA256 = z.string().regex(/^[a-f0-9]{64}$/u);
+const SELECTED_SHA256 = z.literal(QUALIFIED_CLI_RELEASE.binarySha256);
 
 /** One release entry of Google's `agy` updater manifest. */
 const OFFICIAL_RELEASE = z.object({
@@ -135,7 +135,8 @@ function runtimeRoot(): string {
 }
 
 function selectionPath(): string {
-	return path.join(runtimeRoot(), "selected.json");
+	// Older Pi processes can still check their own release after another session upgrades.
+	return path.join(runtimeRoot(), `selected-${QUALIFIED_CLI_RELEASE.contractId}.json`);
 }
 
 function binaryPath(): string {
@@ -155,9 +156,7 @@ function installedRuntime(): InstalledCliRuntime | undefined {
 		if (!stat.isFile() || stat.size > 1024 || (stat.mode & 0o077) !== 0) {
 			throw new Error("Selection record is not a private regular file");
 		}
-		const selected = SELECTED_SHA256.parse(JSON.parse(fs.readFileSync(selection, "utf8")));
-		// After a provider upgrade the selection still names the previous release until installation succeeds.
-		if (selected !== QUALIFIED_CLI_RELEASE.binarySha256) return undefined;
+		SELECTED_SHA256.parse(JSON.parse(fs.readFileSync(selection, "utf8")));
 		verifyBinary(binaryPath());
 		return {
 			command: binaryPath(),

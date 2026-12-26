@@ -6,7 +6,9 @@ Release qualification covers `"preferMcp"` and `"all"` with a signed-in account.
 
 ## Installation
 
-Setup or the first prompt installs the qualified release if there is no installation or `selected.json` names a different release. The installer downloads the archive, checks its SHA-512, accepts only the archive's single `antigravity` member, and extracts it into a private file. It then checks the binary's SHA-256 and publishes it as `~/.local/opt/pi-antigravity-acp/versions/<sha256>/agy`, recording the selection in `selected.json` with an atomic rename. A lock serializes concurrent installs, and published versions are kept.
+Setup or the first prompt installs the qualified release. The installer checks the archive's SHA-512, extracts its single `antigravity` member into a private file and checks the binary's SHA-256. It publishes the verified binary at `~/.local/opt/pi-antigravity-acp/versions/<sha256>/agy`. The installer holds a lock during publication and atomically renames the selection record to `~/.local/opt/pi-antigravity-acp/selected-<contractId>.json`.
+
+Each release uses a separate selection record. Existing Pi processes can continue using their pinned binary while a new process or `/reload` picks up the upgraded provider.
 
 On first use and whenever the file changes, the provider checks the binary's SHA-256. It rejects malformed selection records and binaries that fail verification. Antigravity processes run with `AGY_CLI_DISABLE_AUTO_UPDATE=1`, so `agy` never replaces itself.
 

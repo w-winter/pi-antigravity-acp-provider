@@ -95,7 +95,7 @@ describe("qualified CLI installation", () => {
 		expect(() => resolveCliRuntime()).toThrow(/SHA-256/);
 	});
 
-	it("replaces a previous release selection only after verifying the upgrade", async () => {
+	it("keeps the verified upgrade available when an older Pi process selects its own CLI", async () => {
 		const previous = realCreateHash("sha256").update("previous release").digest("hex");
 		const selection = path.join(root, "selected.json");
 		fs.mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -108,7 +108,12 @@ describe("qualified CLI installation", () => {
 
 		archive = verified;
 		await updateCliRuntime();
+		fs.writeFileSync(selection, JSON.stringify(previous), { mode: 0o600 });
+		fetchMock.mockClear();
 		expect(resolveCliRuntime().binarySha256).toBe(QUALIFIED_CLI_RELEASE.binarySha256);
+		await expect(ensureCliRuntimeReady()).resolves.toEqual({ kind: "ready" });
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(JSON.parse(fs.readFileSync(selection, "utf8"))).toBe(previous);
 	});
 
 	it("leaves ambient user binaries and the standalone runtime untouched", async () => {
@@ -146,7 +151,7 @@ describe("qualified CLI installation", () => {
 	it("leaves no partial selection on publication failure and can retry the verified payload", async () => {
 		const rename = fs.renameSync;
 		const renameMock = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
-			if (to === path.join(root, "selected.json")) throw new Error("publication interrupted");
+			if (to === path.join(root, `selected-${QUALIFIED_CLI_RELEASE.contractId}.json`)) throw new Error("publication interrupted");
 			return rename(from, to);
 		});
 		await expect(updateCliRuntime()).rejects.toThrow(/publication interrupted/);

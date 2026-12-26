@@ -24,6 +24,7 @@ This file lists notable changes to this fork, newest first. The fork has no vers
 
 - Antigravity could silently cut off long user prompts. The provider now imports oversized input before asking for a reply, including steering received during tool calls.
 - Account operations used a custom agent even in `preferMcp` mode. They now use the standard agent outside the project. An account verification notice now fails the turn with an `auth` error.
+- An older Pi process could reset the shared CLI selection after an upgrade. Each release now uses its own selection record. `/reload` also replaces the in-memory provider when the pinned release changes.
 - The context guard now counts imported thinking and Pi tool declarations and reserves more startup tokens for Claude.
 - Antigravity no longer repeats summaries of workspace skills that Pi supplies from `.agents/skills/`.
 
