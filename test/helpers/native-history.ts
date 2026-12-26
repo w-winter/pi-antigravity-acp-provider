@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 import type { WriterClaim } from "../../src/acp/native-lease.js";
-import type { MaterializeRequest, NativeBoundary, SourceInspection } from "../../src/acp/native-history.js";
+import type { MaterializeRequest, NativeBoundary, NativePromptStats, SourceInspection } from "../../src/acp/native-history.js";
 import { NativeSessionCatalog, type GenerationRecord } from "../../src/acp/session-store.js";
 import type { NativeHistoryBackend, RuntimeHistory, RuntimeIdentity } from "../../src/history-sync.js";
 
@@ -35,6 +35,10 @@ export class FakeNativeHistory implements NativeHistoryBackend {
 
 	declaredTools(): ReadonlySet<string> | undefined {
 		return undefined;
+	}
+
+	promptStats(): NativePromptStats {
+		return { firstInput: null, firstCacheRead: null, nativeGenerations: 0, nativeCheckpoint: false, nativeTruncation: false };
 	}
 
 	/** Simulates records a runtime process appended, such as an interrupted turn's partial output. */

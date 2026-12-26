@@ -1,5 +1,5 @@
 import type { ContentBlock, InitializeResponse } from "@agentclientprotocol/sdk/unstable";
-import { getCurrentSystemPrompt, type Context } from "@earendil-works/pi-ai";
+import { getCurrentSystemMessage, getSystemMessageText, type Context } from "@earendil-works/pi-ai";
 
 import { AntigravityAcpError } from "../acp/errors.js";
 import { MAX_USER_TEXT_BYTES } from "../acp/native-contract.js";
@@ -54,7 +54,12 @@ export function needsPromptImport(live: readonly AntigravityUserMessage[], instr
 
 /** Instructions must fit even when all user content is imported separately. */
 export function currentSystemInstructions(context: Context): string {
-	const prompt = getCurrentSystemPrompt(context.messages) || context.systemPrompt || "";
+	const head = getCurrentSystemMessage(context.messages);
+	if (head?.sections) {
+		// Pi re-adds these sections at the end after a provider switch. Restore Pi's build order before hashing and sending.
+		head.sections = { preamble: null, tools: null, rules: null, docs: null, ...head.sections };
+	}
+	const prompt = (head && getSystemMessageText(head)) || context.systemPrompt || "";
 	if (promptTextBytes(buildContinuePrompt(prompt)) > MAX_USER_TEXT_BYTES) {
 		throw new AntigravityAcpError("invalid_input", "Pi system instructions exceed Antigravity's single-message limit. Shorten the instructions and retry.");
 	}

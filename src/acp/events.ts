@@ -54,7 +54,7 @@ export function mapSessionUpdate(notification: SessionNotification): AcpActivity
 			return lines.length ? [{ type: "plan", text: `\n[Antigravity plan]\n${lines.join("\n")}\n` }] : [];
 		}
 		case "usage_update":
-			// Sent once per inference with the context size after it; session setup reports 0.
+			// Session setup reports zero. A restore can send an extra update before the next inference.
 			return update.used > 0 ? [{ type: "usage", used: update.used }] : [];
 		default:
 			return [{ type: "unknown", updateType: update.sessionUpdate }];

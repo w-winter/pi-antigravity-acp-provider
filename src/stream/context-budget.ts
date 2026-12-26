@@ -1,11 +1,15 @@
 import { AntigravityAcpError } from "../acp/errors.js";
+import { declaredPiTool } from "../acp/native-tools.js";
 import type { ContextMeasurement } from "../acp/session-store.js";
 import { importedAssistantText, type ConversationMessage } from "../history.js";
 import type { Binding } from "../turn.js";
 
-// Fresh sessions used about 12,100 tokens on Helium and 16,100 on Sonnet and Opus before Pi tools.
-const GEMINI_BASE_TOKENS = 13_000;
-const CLAUDE_BASE_TOKENS = 17_000;
+// agy's first-request estimate includes about 17k for the standard agent, even when Gemini reports only 12k.
+const AGENT_TOKENS = 17_000;
+// Native message token estimates include the role, USER_REQUEST tags and tool-call formatting.
+const MESSAGE_TOKENS = 5;
+const USER_TAG_TOKENS = 11;
+const TOOL_CALL_TOKENS = 52;
 /**
  * Antigravity estimated imported prose at about one token per three bytes, 1.6 times the model's own count.
  * Code tokenizes at close to this rate, so it bounds content the model has not yet measured.
@@ -31,10 +35,9 @@ export function assertContextFits(
 	measured: ContextMeasurement | null,
 	conversation: readonly ConversationMessage[],
 	instructions: string | undefined,
-	binding: Pick<Binding, "modelId" | "bridge">,
+	binding: Pick<Binding, "bridge">,
 ): void {
-	const startup = binding.modelId.startsWith("claude-") ? CLAUDE_BASE_TOKENS : GEMINI_BASE_TOKENS;
-	const base = measured?.tokens ?? startup + bytesToTokens(binding.bridge?.declarationBytes ?? 0);
+	const base = measured?.tokens ?? AGENT_TOKENS + bytesToTokens(binding.bridge?.declarationBytes ?? 0);
 	const added = estimateTokens(conversation.slice(measured?.count ?? 0)) + bytesToTokens(byteLength(instructions ?? ""));
 	const projected = base + added;
 	if (projected <= contextWindow) return;
@@ -48,14 +51,18 @@ function estimateTokens(messages: readonly ConversationMessage[]): number {
 	let bytes = 0;
 	let images = 0;
 	let mediaTokens = 0;
+	let framing = messages.length * MESSAGE_TOKENS;
 	for (const message of messages) {
 		if (message.role === "assistant") {
 			bytes += byteLength(importedAssistantText(message));
 			for (const block of message.content) {
-				if (block.type === "toolCall") bytes += byteLength(block.name) + byteLength(JSON.stringify(block.arguments));
+				if (block.type !== "toolCall") continue;
+				framing += TOOL_CALL_TOKENS;
+				bytes += byteLength(declaredPiTool(block.name)) + byteLength(JSON.stringify(block.arguments));
 			}
 			continue;
 		}
+		if (message.role === "user") framing += USER_TAG_TOKENS;
 		if (message.role === "user" && message.antigravityMedia) {
 			const media = message.antigravityMedia;
 			if (media.mimeType === "application/pdf") images += media.pages;
@@ -70,7 +77,7 @@ function estimateTokens(messages: readonly ConversationMessage[]): number {
 			else if (block.type === "image") images += 1;
 		}
 	}
-	return bytesToTokens(bytes) + images * IMAGE_TOKENS + mediaTokens;
+	return bytesToTokens(bytes) + framing + images * IMAGE_TOKENS + mediaTokens;
 }
 
 function bytesToTokens(bytes: number): number {

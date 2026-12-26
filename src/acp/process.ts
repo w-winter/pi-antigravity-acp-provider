@@ -33,6 +33,8 @@ export interface AntigravityProcessOptions {
 	/** The requested policy is fixed for this process lifetime. */
 	permissionMode?: PermissionMode;
 	nativeTools?: NativeToolsMode;
+	/** A chat recreates its private directory at this path on every launch. */
+	privateHome?: string;
 	workspaceSkillDirs?: readonly string[] | undefined;
 	mcpServer?: PrivateMcpServer | undefined;
 	entryPath?: string;
@@ -174,6 +176,8 @@ export class AntigravityProcess {
 
 		const env = applyDefaultTlsEnvironment(applyAcpProxyEnvironment(options.env ?? process.env));
 		env.PI_ANTIGRAVITY_NATIVE_TOOLS = options.nativeTools ?? "all";
+		if (options.privateHome) env.PI_ANTIGRAVITY_PRIVATE_HOME = options.privateHome;
+		else delete env.PI_ANTIGRAVITY_PRIVATE_HOME;
 		if (options.workspaceSkillDirs?.length) env.PI_ANTIGRAVITY_SKILLS_CONFIG = JSON.stringify({ exclude: options.workspaceSkillDirs });
 		else delete env.PI_ANTIGRAVITY_SKILLS_CONFIG;
 		env.PI_ANTIGRAVITY_PERMISSION_MODE = options.permissionMode ?? "default";

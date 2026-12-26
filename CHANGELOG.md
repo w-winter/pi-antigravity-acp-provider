@@ -19,13 +19,16 @@ This file lists notable changes to this fork, newest first. The fork has no vers
 
 - Attach a PDF with `/antigravity-acp attach <path>` or approve an `attach_media` request. The provider uses `qpdf` to count pages and saves the document with the Pi session.
 - Pi warns when Antigravity omits a tool that the bridge offered. `/antigravity-acp doctor` lists those tools.
+- Status and doctor show first-request cache reads separately from turn totals. The history log records idle time, CLI version, process evictions and native context loss.
 
 ### Fixed
 
 - Antigravity could silently cut off long user prompts. The provider now imports oversized input before asking for a reply, including steering received during tool calls.
 - Account operations used a custom agent even in `preferMcp` mode. They now use the standard agent outside the project. An account verification notice now fails the turn with an `auth` error.
 - An older Pi process could reset the shared CLI selection after an upgrade. Each release now uses its own selection record. `/reload` also replaces the in-memory provider when the pinned release changes.
-- The context guard now counts imported thinking and Pi tool declarations and reserves more startup tokens for Claude.
+- Antigravity could discard the leading Pi summary during a large history import. The provider budgets for message and tool formatting and reports a context overflow if Antigravity truncates or summarizes history.
+- Restoring the same prompt sections after a model switch could force a full import. The provider restores Pi's built-in section order before comparing instructions.
+- A different temporary directory on every launch changed Antigravity's system prompt. Reopening a conversation now recreates its private directory at the same path with fresh MCP credentials.
 - Antigravity no longer repeats summaries of workspace skills that Pi supplies from `.agents/skills/`.
 
 ### Changed

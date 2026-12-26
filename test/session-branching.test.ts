@@ -7,6 +7,7 @@ import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AntigravityAcpConnection } from "../src/acp/connection.js";
+import { QUALIFIED_CLI_RELEASE } from "../src/acp/cli-runtime.js";
 import { AntigravityAcpError } from "../src/acp/errors.js";
 import type { PiSessionRegistration } from "../src/history-sync.js";
 import { AntigravityRuntime, PERMISSION_RESULT_KIND, PERMISSION_TOOL_NAME } from "../src/runtime.js";
@@ -80,6 +81,23 @@ async function toolExchange(runtime: AntigravityRuntime, sessionId: string): Pro
 }
 
 describe("session branching", () => {
+	it("keeps a native prefix when a provider switch removes and restores Pi's built-in prompt sections", async () => {
+		const { runtime, history } = setup();
+		const system = (sections: Record<string, string | null>) => ({ role: "system" as const, content: "", sections, timestamp: 0 });
+		const builtins = { tools: "Read and edit", rules: "Ask before editing", docs: "Tool reference" };
+		const initial = [system({ preamble: "Help", ...builtins, session_history: "Branch history" }), user("task")];
+		const reply = await turn(runtime, initial, "handoff");
+		const foreign = { ...reply, provider: "other", model: "reviewer" };
+		const switched = [...initial, reply, system({ tools: null, rules: null, docs: null }), user("review"), foreign];
+		const continued = await turn(runtime, [...switched, system(builtins), user("continue")], "handoff");
+		expect(continued.stopReason).toBe("stop");
+		expect(history.native.materialized[0]?.prefix?.boundary.steps).toBe(2);
+		expect(history.native.materialized[0]?.records).toHaveLength(2);
+
+		await turn(runtime, [...switched, system({ ...builtins, rules: "Never edit" }), user("continue")], "handoff");
+		expect(history.native.materialized.at(-1)?.records).toHaveLength(4);
+	});
+
 	it("warns when agy omits a bridged tool, then clears the omission when the declaration returns", async () => {
 		const { runtime, history } = setup();
 		const notify = vi.fn();
@@ -111,10 +129,35 @@ describe("session branching", () => {
 		expect(quoted.stopReason).toBe("stop");
 	});
 
+	it("records why a conversation was evicted and how long it was idle before resuming", async () => {
+		vi.stubEnv("PI_ANTIGRAVITY_MAX_BINDINGS", "1");
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			const { runtime, history } = setup();
+			const earlier = user("a");
+			const answer = await turn(runtime, [earlier], "first");
+			const id = (await runtime.snapshot()).processes[0]!.sessionId;
+			vi.setSystemTime(Date.now() + 60_000);
+			await turn(runtime, [user("b")], "other");
+			vi.setSystemTime(Date.now() + 120_000);
+			await turn(runtime, [earlier, answer, user("next")], "first");
+			const log = fs.readFileSync(path.join(history.root, "history-events.jsonl"), "utf8");
+			const events = log.trim().split("\n").map(line => JSON.parse(line));
+			expect(events).toContainEqual(expect.objectContaining({ stage: "eviction", nativeSessionId: id, reason: "capacity", idleSeconds: 60 }));
+			expect(events.at(-1)).toMatchObject({ history: "resume", nativeSessionId: id, idleSeconds: 180 });
+		} finally {
+			vi.useRealTimers();
+			vi.unstubAllEnvs();
+		}
+	});
+
 	it("logs the native history decision and measured cache use for each turn, not each Pi tool slice", async () => {
 		const { runtime, history } = setup();
 		register(runtime, { piSessionId: "parent" });
 		const shared = await toolExchange(runtime, "parent");
+		vi.spyOn(history.native, "promptStats").mockReturnValueOnce({
+			firstInput: 280_000, firstCacheRead: 0, nativeGenerations: 3, nativeCheckpoint: false, nativeTruncation: false,
+		});
 		const warm = await turn(runtime, [...shared, user("usage multi cached")], "parent");
 		expect(warm.usage.cacheRead).toBe(0); // Pi gets context size, not the aggregate over four inferences.
 		register(runtime, { piSessionId: "child", parentSessionFile: "/sessions/parent.jsonl" });
@@ -129,13 +172,16 @@ describe("session branching", () => {
 		expect(log).not.toMatch(/private replacement|TOOL_OUTPUT|test-key|usage multi|\/sessions\//u);
 		const prompts = log.trim().split("\n").map(line => JSON.parse(line)).filter(event => event.stage === "prompt");
 		expect(prompts).toMatchObject([
-			{ history: "new", piSessionId: "parent", cacheRead: null },
-			{ history: "warm", inferences: 4, input: 356000, cacheRead: 720000, copiedMessages: 0, importedMessages: 0 },
+			{ history: "new", piSessionId: "parent", cacheRead: null, firstCacheRead: null, idleSeconds: null },
+			{ history: "warm", usageUpdates: 4, nativeGenerations: 3, firstInput: 280_000, firstCacheRead: 0,
+				cliVersion: QUALIFIED_CLI_RELEASE.version, input: 356000, cacheRead: 720000, copiedMessages: 0, importedMessages: 0 },
 			{ history: "materialize", reason: "related-session", copiedMessages: 4, importedMessages: 0, input: 600, cacheRead: 400 },
 			{ history: "materialize", warmMiss: "message-count", copiedMessages: 0, importedMessages: 2, input: null, cacheRead: null },
 			{ history: "resume", piSessionId: "child", input: 1076000, cacheRead: 0 },
 		]);
 		expect(prompts[2].source).toBe(prompts[0].nativeSessionId);
+		expect(prompts[1].idleSeconds).toBeGreaterThanOrEqual(0);
+		expect(prompts[4].idleSeconds).toBeGreaterThanOrEqual(0);
 		expect(prompts[3].nativeSessionId).toBe(prompts[4].nativeSessionId);
 	});
 

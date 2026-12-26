@@ -87,6 +87,36 @@ function addFileBackedResult(native: NativeHistoryStore, id: string, index: numb
 }
 
 describe("native history store", () => {
+	it("measures only new generations and detects both truncation and checkpointing", async () => {
+		const native = store();
+		const id = randomUUID();
+		await native.materialize({ destinationId: id, cwd: "/work", prefix: undefined, records: [userRecord("prefix")] });
+		const db = new DatabaseSync(path.join(native.conversations, id + ".db"));
+		const generation = (fresh: number, cached: number, truncated: boolean) => {
+			const usage = new ProtoWriter().varint(2, fresh);
+			if (cached) usage.varint(5, cached);
+			const window = new ProtoWriter().varint(1, 777_730).varint(4, 786_432);
+			if (truncated) window.varint(2, 2);
+			// agy encodes checkpoint_index = -1 as a ten-byte int32 outside the context-window fields.
+			const start = protobuf.Writer.create().uint32(16).int32(-1).uint32(82).bytes(window.finish()).finish();
+			const model = new ProtoWriter().bytes(4, usage.finish()).bytes(9, start).finish();
+			return new ProtoWriter().bytes(1, model).finish();
+		};
+		try {
+			const insert = db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)");
+			insert.run(0, generation(1500, 9000, false));
+			const prefix = native.counts(id);
+			insert.run(1, generation(665_130, 0, true));
+			insert.run(2, generation(3000, 50_000, false));
+			expect(native.promptStats(id, prefix)).toEqual({
+				firstInput: 665_130, firstCacheRead: 0, nativeGenerations: 2, nativeTruncation: true, nativeCheckpoint: false,
+			});
+			db.prepare("INSERT INTO steps (idx, step_type, status, step_payload) VALUES (1, 23, 3, ?)").run(new Uint8Array());
+			expect(native.promptStats(id, prefix).nativeCheckpoint).toBe(true);
+			expect((await native.inspectSource(id)).copyLimit).toBe(1);
+		} finally { db.close(); }
+	});
+
 	it("imports structured history into a fresh conversation with its own identity", async () => {
 		const native = store();
 		const id = randomUUID();
@@ -302,7 +332,8 @@ describe("native history store", () => {
 		const parent = randomUUID();
 		const child = randomUUID();
 		const dir = path.join(native.directory, "brain", parent, ".user_uploaded");
-		const alias = path.join(os.tmpdir(), "pi-antigravity-home-expired", path.basename(native.directory), "brain", parent, ".user_uploaded");
+		const home = path.join(os.tmpdir(), "pi-antigravity-home-expired");
+		const alias = path.join(home, path.basename(native.directory), "brain", parent, ".user_uploaded");
 		const source = path.join(alias, "clip.mp4");
 		const later = path.join(alias, "later.wav");
 		await native.materialize({ destinationId: parent, cwd: "/work", prefix: undefined, records: [
@@ -326,7 +357,8 @@ describe("native history store", () => {
 			db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (0, ?)").run(new ProtoWriter().bytes(1, chat).finish());
 		} finally { db.close(); }
 		const before = fileHash(file);
-		expect(native.needsUploadRelocation(parent)).toBe(true);
+		expect(native.needsUploadRelocation(parent, home)).toBe(false);
+		expect(native.needsUploadRelocation(parent, home + "-new")).toBe(true);
 		expect((await native.inspectSource(parent)).copyLimit).toBe(3);
 		await native.materialize({ destinationId: child, cwd: "/work",
 			prefix: { sourceId: parent, boundary: { steps: 2, generators: 1, executors: 0 } }, records: [] });
@@ -347,7 +379,8 @@ describe("native history store", () => {
 		} finally { copy.close(); }
 		fs.renameSync(path.join(dir, "clip.mp4"), path.join(dir, "moved.mp4"));
 		expect(fs.readFileSync(target, "utf8")).toBe("clip bytes");
-		expect(native.needsUploadRelocation(child)).toBe(false);
+		expect(native.needsUploadRelocation(child, home)).toBe(false);
+		expect(native.needsUploadRelocation(parent, home)).toBe(true);
 		expect((await native.inspectSource(parent)).copyLimit).toBe(0);
 		expect((await native.inspectSource(child)).copyLimit).toBe(2);
 	});

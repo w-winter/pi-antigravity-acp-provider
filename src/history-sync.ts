@@ -1,6 +1,7 @@
 import type { AssistantMessage, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
@@ -15,6 +16,7 @@ import {
 	NativeHistoryStore,
 	type MaterializeRequest,
 	type NativeBoundary,
+	type NativePromptStats,
 	type SourceInspection,
 } from "./acp/native-history.js";
 import {
@@ -45,8 +47,9 @@ export type RuntimeIdentity =
 export interface NativeHistoryBackend {
 	identity(): RuntimeIdentity;
 	counts(nativeSessionId: string): NativeBoundary;
+	promptStats(id: string, from: NativeBoundary, previous?: NativePromptStats): NativePromptStats;
 	declaredTools(nativeSessionId: string, firstGenerator: number): ReadonlySet<string> | undefined;
-	needsUploadRelocation(nativeSessionId: string): boolean;
+	needsUploadRelocation(nativeSessionId: string, privateHome: string): boolean;
 	inspectSource(nativeSessionId: string): Promise<SourceInspection>;
 	materialize(request: MaterializeRequest, policy: NativeSessionPolicy, signal?: AbortSignal): Promise<void>;
 	discard(nativeSessionId: string): void;
@@ -73,8 +76,9 @@ export function createNativeHistoryBackend(
 				: { qualified: false, contractId: `unqualified:${contract.reason}`, reason: contract.reason };
 		},
 		counts: (id) => store.counts(id),
+		promptStats: (id, from, previous) => store.promptStats(id, from, previous),
 		declaredTools: (id, firstGenerator) => store.declaredTools(id, firstGenerator),
-		needsUploadRelocation: (id) => store.needsUploadRelocation(id),
+		needsUploadRelocation: (id, home) => store.needsUploadRelocation(id, home),
 		inspectSource: (id) => store.inspectSource(id),
 		async materialize(request, policy, signal) {
 			// agy persists an agent configuration only for the private agent; its standard agent needs none.
@@ -149,9 +153,14 @@ export interface TurnLedger {
 }
 
 export type RestorePlan =
-	| { kind: "new" }
+	| { kind: "new"; homeId: string }
 	| { kind: "resume"; record: GenerationRecord; tip: HistoryReceipt; claim: WriterClaim }
 	| { kind: "materialize"; reason: RebuildReason; record: GenerationRecord; tip: HistoryReceipt; claim: WriterClaim; request: MaterializeRequest; diagnostic: string | undefined };
+
+export function privateHomeFor(chat: GenerationRecord | Extract<RestorePlan, { kind: "new" }>): string {
+	const id = "kind" in chat ? chat.homeId : chat.homeId ?? chat.nativeSessionId;
+	return path.join(os.tmpdir(), "pi-antigravity-home-" + id);
+}
 
 export interface PlanInput {
 	owner: HistoryOwner;
@@ -207,7 +216,7 @@ export class HistorySync {
 	/** Chooses how the native history will come to hold exactly `prior`. */
 	async plan(input: PlanInput): Promise<RestorePlan> {
 		const { owner, prior, claims } = input;
-		if (prior.length === 0) return { kind: "new" };
+		if (prior.length === 0) return { kind: "new", homeId: randomUUID() };
 		const identity = this.history.native.identity();
 		const candidates = input.persistent ? this.candidates(owner, identity.contractId, input) : [];
 		const exact = this.exactOwnedTip(candidates, prior.length);
@@ -333,7 +342,7 @@ export class HistorySync {
 					reason = "tip-changed";
 					continue;
 				}
-				if (this.history.native.needsUploadRelocation(id)) {
+				if (this.history.native.needsUploadRelocation(id, privateHomeFor(candidate.record))) {
 					reason = "upload-relocation";
 					continue;
 				}

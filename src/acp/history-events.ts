@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { errorMessage } from "./errors.js";
+import type { NativePromptStats } from "./native-history.js";
 
 export type HistoryEventLevel = "debug" | "info" | "warning" | "error";
 
@@ -24,7 +25,7 @@ export type PromptHistory = {
 };
 
 /** One ACP turn, including any parked tools and steering. Missing counts are not cache misses. */
-export type PromptObservation = PromptHistory & {
+export type PromptObservation = PromptHistory & NativePromptStats & {
 	nativeSessionId: string;
 	piSessionId: string | null;
 	model: string;
@@ -33,7 +34,9 @@ export type PromptObservation = PromptHistory & {
 	copiedMessages: number;
 	importedMessages: number;
 	priorMessages: number;
-	inferences: number;
+	cliVersion: string;
+	idleSeconds: number | null;
+	usageUpdates: number;
 	input: number | null;
 	cacheRead: number | null;
 	cacheWrite: number | null;

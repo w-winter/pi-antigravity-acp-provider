@@ -62,6 +62,17 @@ export function collectFields(bytes: Uint8Array, tree: FieldTree): Array<{ path:
 	return found;
 }
 
+/** Reads a numeric field without interpreting unrelated fields as JavaScript numbers. */
+export function varintField(bytes: Uint8Array, field: number): number | undefined {
+	let offset = 0;
+	while (offset < bytes.length) {
+		const tag = readVarint(bytes, offset);
+		if (tag.value === field * 8 + WIRE_VARINT) return readVarint(bytes, tag.next).value;
+		offset = skipValue(bytes, tag.next, tag.value % 8);
+	}
+	return undefined;
+}
+
 export class ProtoWriter {
 	private readonly parts: Uint8Array[] = [];
 
@@ -109,8 +120,11 @@ function skipValue(bytes: Uint8Array, offset: number, wireType: number): number 
 	let next: number;
 	switch (wireType) {
 		case WIRE_VARINT:
-			next = readVarint(bytes, offset).next;
-			break;
+			// A negative int32 (e.g. checkpoint_index = -1) occupies ten bytes on the wire.
+			for (let i = offset; i < bytes.length && i < offset + 10; i++) {
+				if (bytes[i]! < 0x80) return i + 1;
+			}
+			throw malformed();
 		case WIRE_FIXED64:
 			next = offset + 8;
 			break;

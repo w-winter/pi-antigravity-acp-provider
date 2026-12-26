@@ -387,10 +387,12 @@ function formatHistoryEvents(status: HistoryEventStatus): string {
 	const total = input === null || cacheRead === null ? 0 : input + cacheRead + (cacheWrite ?? 0);
 	const share = total && cacheRead !== null ? ` (${Math.round(100 * cacheRead / total)}%)` : "";
 	const route = [history, reason, warmMiss].filter(Boolean).join(", ");
+	const idle = prompt.idleSeconds === null ? "" : ` after ${Math.round(prompt.idleSeconds)}s idle`;
 	return [
 		event,
-		`Last ACP turn this process (${prompt.model}): ${route}; ${copiedMessages} copied, ${importedMessages} imported; ` +
+		`Last ACP turn this process (${prompt.model}, agy ${prompt.cliVersion}): ${route}${idle}; ${copiedMessages} copied, ${importedMessages} imported; ` +
 			`${input ?? "unknown"} fresh, ${cacheRead ?? "unknown"} cached${share}`,
+		`First request: ${prompt.firstInput ?? "unknown"} fresh, ${prompt.firstCacheRead ?? "unknown"} cached`,
 	].join("\n");
 }
 

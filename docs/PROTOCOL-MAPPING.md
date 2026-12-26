@@ -229,16 +229,16 @@ Check Pi conformance behavior for `length`; a truncated generation is a complete
 
 ### Usage
 
-For cache diagnostics, `history-events.jsonl` records the turn's input and cache counters before the context adjustment below. `null` means a counter was unavailable. A cached token count of zero is a measurement.
+For cache diagnostics, `history-events.jsonl` records the turn's input and cache counters before the context adjustment below. `null` means a counter was unavailable. A cached token count of zero is a measurement. The first request's counters come from the native generation record, so a tool loop's later cache hits cannot hide a miss on that request.
 
 `usageFromPrompt()` reconciles standard `PromptResponse.usage` input/output/cache/thought counters against its aggregate `totalTokens`. ACP 1.5.0 reports net input (excluding cached tokens) and output inclusive of thoughts; legacy formats can report gross input and output exclusive of thoughts. Quota token metadata is a fallback when standard input/output counters are absent. Reject negative, non-finite, fractional, or unsafe integer counts; do not estimate tokens from text length.
 
 Aggregate inference activity is **not** current context occupancy. Runtime metrics and catalog-based cost estimates retain the aggregate counters. Pi uses the persisted message's `usage.totalTokens` to budget subsequent requests, so the runtime maps context separately:
 
 - With no `usage_update`, retain the reconciled prompt usage.
-- With multiple inference updates, use the latest `usage_update.used` as context size. Set message `input` to that size and `cacheRead` to zero so Pi's silent-overflow check does not use aggregate input/cache counts. Keep aggregate output, reasoning and cost.
-- With one inference, retain the prompt's input/cache split and use `usage_update.used` as context size. Correct legacy duplicate cache reads **only when** `used === reconciledPromptTotal + cacheRead`, using the reconciled prompt total instead. ACP 1.5.0's already-correct `used` must not have cache reads subtracted again.
-- Zero-valued setup updates do not count as inferences. Context tracking resets before each ACP prompt.
+- With multiple positive usage updates, use the latest `usage_update.used` as context size. Set message `input` to that size and `cacheRead` to zero so Pi's silent-overflow check does not use aggregate input/cache counts. Keep aggregate output, reasoning and cost.
+- With one positive usage update, retain the prompt's input/cache split and use `usage_update.used` as context size. Correct legacy duplicate cache reads **only when** `used === reconciledPromptTotal + cacheRead`, using the reconciled prompt total instead. ACP 1.5.0's already-correct `used` must not have cache reads subtracted again.
+- The provider ignores zero-valued setup updates. A positive update can report restored context, so the notification count can exceed the number of model requests. Context tracking resets before each ACP prompt.
 
 Legacy multi-inference updates can still overestimate context because their final-inference cache split is unavailable; never subtract a whole turn's aggregate cache reads from the last inference. Regression fixtures replay the ACP 1.4.3 and 1.5.0 counters reported in [issue #80](https://github.com/zacbemis/pi-antigravity-acp-provider/issues/80#issuecomment-6936679859), checking Pi's actual estimator/output clamp and aggregate accounting. This fixture coverage is not a new live-server verification.
 

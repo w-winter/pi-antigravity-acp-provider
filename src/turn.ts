@@ -9,11 +9,14 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 
 import type { AntigravityAcpConnection } from "./acp/connection.js";
-import type { WarmMiss } from "./acp/history-events.js";
+import { QUALIFIED_CLI_RELEASE } from "./acp/cli-runtime.js";
+import type { PromptHistory, WarmMiss } from "./acp/history-events.js";
 import { AntigravityAcpError } from "./acp/errors.js";
+import type { NativePromptStats } from "./acp/native-history.js";
 import { declaredPiTool, type AntigravitySessionOptions } from "./acp/native-tools.js";
 import type { HttpMcpServer } from "./acp/process.js";
 import { sessionModes, type AcpNewSessionResponse, type SessionState } from "./acp/session-state.js";
+import { ownerPiSessionId } from "./acp/session-store.js";
 import type { NativeToolsMode, PermissionMode } from "./config.js";
 import { PERMISSION_RESULT_KIND, PERMISSION_TOOL_NAME } from "./constants.js";
 import type { HistoryClaims } from "./history.js";
@@ -21,6 +24,7 @@ import type { ContinuationVerdict, GenerationState, HistorySync, TurnLedger } fr
 import { PiMcpBridge, piToolFingerprint, planToolProjection, type PiToolInvocation, type ToolOmission } from "./mcp/bridge.js";
 import { adaptPromptToCapabilities, buildLivePrompt } from "./stream/context.js";
 import type { PiEventWriter } from "./stream/pi-events.js";
+import type { promptInputCounts } from "./stream/usage.js";
 
 const PERMISSION_TIMEOUT_MS = 120_000;
 /** The `details` the provider's permission tool returns. */
@@ -58,13 +62,13 @@ export interface Binding {
 	/** The native conversation this process writes and the Pi history it verifiably holds. */
 	generation: GenerationState;
 	/** Present while an ACP prompt runs: the Pi history it received and any slice awaiting results. */
-	turn: TurnLedger | undefined;
+	turn: (TurnLedger & { stats: NativePromptStats | undefined }) | undefined;
 	writer: PiEventWriter | undefined;
 	permission: PendingPermission | undefined;
 	pendingTools: Map<string, PendingPiTool>;
-	/** Latest `usage_update.used` and the inference count of the running ACP prompt. */
+	/** Latest `usage_update.used` and the number of positive usage notifications for this prompt. */
 	contextUsed: number | undefined;
-	inferences: number;
+	usageUpdates: number;
 	toolBatchTimer: ReturnType<typeof setTimeout> | undefined;
 	bridge: PiMcpBridge | undefined;
 	toolFingerprint: string;
@@ -285,6 +289,12 @@ export function cancelPermission(binding: Binding): void {
 	binding.permission = undefined;
 }
 
+/** Release pending MCP calls and cancel the prompt before Pi retries with different history. */
+export function retireTurn(binding: Binding): void {
+	abortTurn(binding);
+	void binding.connection.cancel(binding.session.sessionId).catch(() => undefined);
+}
+
 export function abortTurn(binding: Binding): void {
 	binding.abortRequested = true;
 	cancelPermission(binding);
@@ -345,6 +355,56 @@ export async function restoreSession(
 /** The harness reports an inconsistent materialized identity only when the first input reaches it. */
 export function identityRejected(binding: Binding | undefined): boolean {
 	return /cascade ID mismatch/u.test(binding?.connection.process.stderrTail ?? "");
+}
+
+/** Check before releasing a tool call or accepting a reply, while the last verified receipt still marks the start. */
+function inspectPrompt(binding: Binding, sync: HistorySync): NativePromptStats {
+	const { turn, generation: { record, tip } } = binding;
+	if (!turn) throw new AntigravityAcpError("protocol", "Cannot inspect an inactive prompt");
+	const nativeSessionId = record.nativeSessionId;
+	const stats = sync.history.native.promptStats(nativeSessionId, tip.boundary, turn.stats);
+	turn.stats = stats;
+	if (stats.nativeTruncation || stats.nativeCheckpoint) {
+		sync.events.append("error", "native-context-loss", {
+			nativeSessionId, piSessionId: ownerPiSessionId(record.owner) ?? null, model: binding.modelId,
+			cliVersion: QUALIFIED_CLI_RELEASE.version, ...stats,
+		});
+		throw new AntigravityAcpError("context_overflow",
+			"Antigravity shortened the selected history because it exceeds the context window. Compact in Pi before continuing.");
+	}
+	return stats;
+}
+
+/** A shortened history must not authorize a Pi tool call or a permission decision. */
+export function checkedToolBinding(binding: Binding | undefined, sync: HistorySync): Binding | undefined {
+	if (!binding?.turn || binding.abortRequested || binding.writer?.finished || binding.pendingTools.size) return binding;
+	try {
+		inspectPrompt(binding, sync);
+		return binding;
+	} catch (error) {
+		binding.writer?.fail(error);
+		retireTurn(binding);
+		return undefined;
+	}
+}
+
+export function recordPrompt(
+	binding: Binding, sync: HistorySync, route: PromptHistory, priorMessages: number, receivedAt: number,
+	counts: ReturnType<typeof promptInputCounts>,
+): void {
+	const { record, tip, persistent } = binding.generation;
+	const stats = inspectPrompt(binding, sync);
+	const rebuilt = route.history === "materialize";
+	const source = rebuilt ? record.source : null;
+	const copiedMessages = source?.receiptCount ?? 0;
+	const idleSeconds = route.history === "resume" || route.history === "warm" ? (receivedAt - tip.at) / 1000 : null;
+	sync.events.prompt({
+		...route, ...counts, ...stats, cliVersion: QUALIFIED_CLI_RELEASE.version, idleSeconds,
+		persistent, model: binding.modelId, nativeSessionId: record.nativeSessionId,
+		piSessionId: ownerPiSessionId(record.owner) ?? null, priorMessages,
+		source: source?.nativeSessionId ?? null, copiedMessages,
+		importedMessages: rebuilt ? priorMessages - copiedMessages : 0, usageUpdates: binding.usageUpdates,
+	});
 }
 
 /** agy can drop tools after accepting the bridge's list. Report changes without invalidating the reply. */

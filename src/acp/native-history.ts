@@ -17,8 +17,9 @@ import {
 	STEP_SOURCE,
 	STEP_STATUS,
 	STEP_TYPE,
+	TRUNCATION_MAX_TOKEN_LIMIT,
 } from "./native-contract.js";
-import { collectFields, ProtoWriter, rewriteFields, type FieldTree } from "./native-wire.js";
+import { collectFields, ProtoWriter, rewriteFields, varintField, type FieldTree } from "./native-wire.js";
 
 /** Row counts of the three indexed native tables at a verified history boundary. */
 export interface NativeBoundary {
@@ -26,6 +27,14 @@ export interface NativeBoundary {
 	generators: number;
 	executors: number;
 }
+
+export type NativePromptStats = {
+	firstInput: number | null;
+	firstCacheRead: number | null;
+	nativeGenerations: number;
+	nativeCheckpoint: boolean;
+	nativeTruncation: boolean;
+};
 
 export interface ImportMedia {
 	mimeType: string;
@@ -138,13 +147,32 @@ export class NativeHistoryStore {
 		return fs.existsSync(this.databasePath(id));
 	}
 
+	/** A native checkpoint invalidates the correspondence between these counts and Pi's history. */
 	counts(id: string): NativeBoundary {
 		const db = this.openSource(id);
 		try {
+			if (hasCheckpoint(db, 0)) throw new AntigravityAcpError("history_unavailable", "Antigravity compacted this conversation.");
 			return readBoundary(db);
 		} finally {
 			db.close();
 		}
+	}
+
+	/** Read only generations added since the last tool handoff, retaining the first request's cache split. */
+	promptStats(id: string, from: NativeBoundary, previous?: NativePromptStats): NativePromptStats {
+		const db = this.openSource(id);
+		try {
+			const stats = previous ? { ...previous } : {
+				firstInput: null, firstCacheRead: null, nativeGenerations: 0, nativeCheckpoint: false, nativeTruncation: false,
+			};
+			const rows = db.prepare("SELECT data FROM gen_metadata WHERE idx >= ? ORDER BY idx");
+			for (const row of rows.iterate(from.generators + stats.nativeGenerations)) {
+				readGeneration(blob(row.data), stats);
+				stats.nativeGenerations++;
+			}
+			stats.nativeCheckpoint = hasCheckpoint(db, from.steps);
+			return stats;
+		} finally { db.close(); }
 	}
 
 	/** Names from the last model request since this turn began. A copied prefix is not evidence for this turn. */
@@ -160,16 +188,18 @@ export class NativeHistoryStore {
 		} finally { db.close(); }
 	}
 
-	/** agy omits file-backed media on resume if the previous supervisor's temporary home is gone. */
-	needsUploadRelocation(id: string): boolean {
+	/** Uploads must resolve through the next supervisor's home or the permanent conversation store. */
+	needsUploadRelocation(id: string, privateHome: string): boolean {
 		const db = this.openSource(id);
 		try {
 			const rows = db.prepare("SELECT step_payload FROM steps WHERE step_type = ? AND instr(step_payload, '.user_uploaded') > 0");
 			const source = path.join(this.brain, id);
+			const alias = path.join(privateHome, path.basename(this.directory), "brain", id, ".user_uploaded");
 			for (const row of rows.iterate(STEP_TYPE.userInput)) {
 				for (const { value } of collectFields(blob(row.step_payload), USER_UPLOADS)) {
 					const file = Buffer.from(value).toString();
-					if (path.dirname(file) !== path.join(source, ".user_uploaded") || !brainRelative(file, source, true)) return true;
+					if (path.dirname(file) !== alias && path.dirname(file) !== path.join(source, ".user_uploaded")) return true;
+					if (!brainRelative(file, source, true)) return true;
 				}
 			}
 			return false;
@@ -358,6 +388,29 @@ export class NativeHistoryStore {
 	}
 }
 
+function hasCheckpoint(db: DatabaseSync, firstStep: number): boolean {
+	return db.prepare("SELECT 1 FROM steps WHERE idx >= ? AND step_type = ? LIMIT 1").get(firstStep, STEP_TYPE.checkpoint) !== undefined;
+}
+
+function readGeneration(data: Uint8Array, stats: NativePromptStats): void {
+	const model = FIELD.chatModelMetadata;
+	const fields = collectFields(data, {
+		[FIELD.generatorMetadata.chatModel]: { [model.usage]: true, [model.chatStart]: { [FIELD.chatStart.contextWindow]: true } },
+	});
+	for (const { path, value } of fields) {
+		if (path[1] === model.chatStart) {
+			if (varintField(value, FIELD.contextWindow.truncationReason) === TRUNCATION_MAX_TOKEN_LIMIT) stats.nativeTruncation = true;
+		} else if (stats.nativeGenerations === 0) {
+			const input = varintField(value, FIELD.modelUsage.input);
+			const cached = varintField(value, FIELD.modelUsage.cacheRead);
+			// Protobuf omits zero counters. No input counters at all means the request was not metered.
+			if (input === undefined && cached === undefined) continue;
+			stats.firstInput = input ?? 0;
+			stats.firstCacheRead = cached ?? 0;
+		}
+	}
+}
+
 function readBoundary(db: DatabaseSync): NativeBoundary {
 	const count = (table: string): number => {
 		const row = db.prepare(`SELECT count(*) AS rows, coalesce(max(idx) + 1, 0) AS next, coalesce(min(idx), 0) AS first FROM ${table}`).get()!;
@@ -390,7 +443,7 @@ function copyLimit(db: DatabaseSync, identity: SourceIdentity | undefined, brain
 	const rows = db.prepare(`SELECT idx, step_type, metadata, step_payload, ${OTHER_STEP_BLOBS.join(", ")} FROM steps ORDER BY idx`).all();
 	for (const row of rows) {
 		const index = Number(row.idx);
-		if (Number(row.step_type) === STEP_TYPE.invokeSubagent) return index;
+		if (row.step_type === STEP_TYPE.invokeSubagent || row.step_type === STEP_TYPE.checkpoint) return index;
 		const metadata = row.metadata instanceof Uint8Array
 			? withoutContent(rewriteFields(row.metadata, METADATA_IDENTITY, relocate), METADATA_CONTENT)
 			: undefined;

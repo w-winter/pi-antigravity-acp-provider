@@ -27,6 +27,7 @@ export const ROOT_TRAJECTORY_TYPE = 4;
 export const STEP_TYPE = { viewFile: 8, userInput: 14, plannerResponse: 15, checkpoint: 23, mcpTool: 38, systemMessage: 101, invokeSubagent: 127, generic: 132 } as const;
 export const STEP_STATUS = { done: 3, error: 7 } as const;
 export const STEP_SOURCE = { model: 2, userExplicit: 4 } as const;
+export const TRUNCATION_MAX_TOKEN_LIMIT = 2;
 
 /** Protobuf field numbers by message. Wire types follow from the field kind. */
 export const FIELD = {
@@ -41,7 +42,10 @@ export const FIELD = {
 	mcpTool: { serverName: 1, toolCall: 2, resultString: 3, media: 6, resultUri: 8 },
 	viewFile: { absolutePathUri: 1, content: 4, rawContent: 9 },
 	generatorMetadata: { chatModel: 1 },
-	chatModelMetadata: { systemPrompt: 1, messages: 2, tools: 8 },
+	chatModelMetadata: { systemPrompt: 1, messages: 2, usage: 4, tools: 8, chatStart: 9 },
+	modelUsage: { input: 2, cacheRead: 5 },
+	chatStart: { contextWindow: 10 },
+	contextWindow: { truncationReason: 2 },
 	chatMessage: { media: 19 },
 	toolDefinition: { name: 1 },
 	generic: { args: 1, result: 2 },

@@ -72,7 +72,7 @@ describe("Antigravity attachments", () => {
 			{ type: "text" },
 		]);
 		expect(importRecords(messages)).toMatchObject([{ kind: "user", media: [{ mimeType: "application/pdf", data }] }]);
-		expect(() => assertContextFits(20_000, null, messages, undefined, { modelId: "gemini-helium", bridge: undefined })).toThrow(/context window/u);
+		expect(() => assertContextFits(20_000, null, messages, undefined, { bridge: undefined })).toThrow(/context window/u);
 		expect(JSON.stringify(await projected("pi-claude"))).not.toContain(data);
 	});
 
@@ -99,7 +99,7 @@ describe("Antigravity attachments", () => {
 			{ kind: "user", media: [{ mimeType: "audio/wav", data: audio }] },
 			{ kind: "user", media: [{ mimeType: "video/mp4", data: video }] },
 		]);
-		expect(() => assertContextFits(14_000, null, messages, undefined, { modelId: "gemini-helium", bridge: undefined })).toThrow(/context window/u);
+		expect(() => assertContextFits(18_000, null, messages, undefined, { bridge: undefined })).toThrow(/context window/u);
 		const other = await projected("pi-claude");
 		expect(JSON.stringify(other)).not.toContain(audio);
 		expect(JSON.stringify(other)).not.toContain(video);

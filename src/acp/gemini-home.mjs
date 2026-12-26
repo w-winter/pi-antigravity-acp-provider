@@ -22,14 +22,16 @@ export function isolatedGeminiEnvironment(env) {
 		? path.join(userHome, configured.slice(1))
 		: configured);
 	fs.mkdirSync(path.join(source, "pi-antigravity-acp"), { recursive: true, mode: 0o700 });
-	const home = fs.mkdtempSync(path.join(os.tmpdir(), "pi-antigravity-home-"));
+	const { PI_ANTIGRAVITY_PRIVATE_HOME: privateHome, [MCP_CONFIG_VARIABLE]: mcpConfig, PI_ANTIGRAVITY_SKILLS_CONFIG: skillsConfig, ...agentEnv } = env;
+	const home = privateHome ?? fs.mkdtempSync(path.join(os.tmpdir(), "pi-antigravity-home-"));
+	// agy includes this path in the prompt. Only the supervisor that creates the directory may remove it.
+	if (privateHome !== undefined) fs.mkdirSync(home, { mode: 0o700 });
 	process.once("exit", () => fs.rmSync(home, { recursive: true, force: true }));
 	linkEntries(source, home, new Set(["config"]));
 	const config = path.join(home, "config");
 	fs.mkdirSync(config, { mode: 0o700 });
 	const sourceConfig = path.join(source, "config");
 	if (fs.existsSync(sourceConfig)) linkEntries(sourceConfig, config, EXCLUDED_CONFIG_ENTRIES);
-	const { [MCP_CONFIG_VARIABLE]: mcpConfig, PI_ANTIGRAVITY_SKILLS_CONFIG: skillsConfig, ...agentEnv } = env;
 	if (skillsConfig) fs.writeFileSync(path.join(config, "skills.json"), skillsConfig, { flag: "wx", mode: 0o600 });
 	// agy holds a server from this file to its configured call timeout, unlike one sent with the session.
 	if (mcpConfig) fs.writeFileSync(path.join(config, "mcp_config.json"), mcpConfig, { flag: "wx", mode: 0o600 });

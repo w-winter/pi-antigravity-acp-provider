@@ -228,10 +228,15 @@ describe("extension entry point", () => {
 	it("shows the latest prompt's native history path and cache read share separately from process totals", async () => {
 		const { pi, ctx } = await load("cache");
 		const first = await stream([user("usage single net")], "cache");
-		await stream([user("usage single net"), first, user("usage single net")], "cache");
+		vi.spyOn(history.native, "promptStats").mockReturnValueOnce({
+			firstInput: 280_000, firstCacheRead: 0, nativeGenerations: 3, nativeCheckpoint: false, nativeTruncation: false,
+		});
+		await stream([user("usage single net"), first, user("usage multi cached")], "cache");
 		// SAFETY: The status handler only calls the fixture's ui.notify method.
 		await pi.commands.get("antigravity-acp")!.handler("status", ctx as never);
-		expect(ctx.ui.notify.mock.calls.at(-1)![0]).toMatch(/warm.*600 fresh.*400 cached.*40%/u);
+		const status = ctx.ui.notify.mock.calls.at(-1)![0];
+		expect(status).toMatch(/warm.*356000 fresh.*720000 cached.*67%/u);
+		expect(status).toMatch(/first request.*280000 fresh.*0 cached/iu);
 	});
 
 	it("reports process token totals without counting reasoning twice", async () => {

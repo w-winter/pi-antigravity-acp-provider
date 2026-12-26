@@ -17,6 +17,8 @@ export type HistoryOwner =
 /** One native Antigravity conversation this provider created or adopted. */
 export interface GenerationRecord {
 	nativeSessionId: string;
+	/** Reserved before session/new assigns a native ID. Provider-created copies use their native ID directly. */
+	homeId?: string;
 	owner: HistoryOwner;
 	/** Storage contract the generation was written under. */
 	contractId: string;
@@ -179,6 +181,7 @@ const OWNER = Type.Union([
 ]);
 const GENERATION = Type.Object({
 	nativeSessionId: Type.String(),
+	homeId: Type.Optional(Type.String({ pattern: "^[0-9a-f-]{36}$" })),
 	owner: OWNER,
 	contractId: Type.String(),
 	source: Type.Union([Type.Object({ nativeSessionId: Type.String(), receiptCount: COUNT }), Type.Null()]),

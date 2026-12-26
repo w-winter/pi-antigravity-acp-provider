@@ -65,6 +65,46 @@ function expectOverflow(reply: AssistantMessage): void {
 }
 
 describe("context window guard", () => {
+	it.each(["reply", "tool"])("rejects a %s from shortened native history and lets Pi retry from its own summary", async (phase) => {
+		const { runtime, history } = setup();
+		const stats = vi.spyOn(history.native, "promptStats");
+		stats.mockReturnValueOnce({
+			nativeCheckpoint: phase === "reply", nativeTruncation: phase === "tool",
+			firstInput: 20_000, firstCacheRead: 0, nativeGenerations: 1,
+		});
+		const failed = await turn(runtime, [user(phase === "tool" ? "use bridge" : "reply")], "overflow");
+		expectOverflow(failed);
+		expect(failed.content.some(block => block.type === "toolCall")).toBe(false);
+		const original = history.catalog.generations()[0]!;
+		expect(history.catalog.receipts(original.nativeSessionId)).toHaveLength(0);
+		expect(fs.readFileSync(path.join(history.root, "history-events.jsonl"), "utf8")).toContain("native-context-loss");
+		const retry = await turn(runtime, [user("Pi summary"), user("continue")], "overflow");
+		expect(retry.stopReason).toBe("stop");
+		expect((await runtime.snapshot()).processes[0]?.sessionId).not.toBe(original.nativeSessionId);
+	});
+
+	it("counts the native message and tool envelopes on an unmeasured, tool-heavy import", async () => {
+		const { runtime, calls } = setup();
+		const assistant = await turn(runtime, [user("seed")], "seed");
+		// A 770-message Neon import lost its leading summary despite fitting by text size alone.
+		const messages: Context["messages"] = [user("Summary of the earlier conversation."), assistant];
+		for (let i = 0; i < 308; i++) {
+			const id = String(i);
+			messages.push(
+				{ ...assistant, stopReason: "toolUse", content: [{ type: "toolCall", id, name: "echo", arguments: {} }] },
+				{ role: "toolResult", toolCallId: id, toolName: "echo", content: [{ type: "text", text: filler(2_400) }], isError: false, timestamp: 2 },
+			);
+		}
+		while (messages.length < 770) messages.push(user("next"), assistant);
+		messages.push(user("continue"));
+		const prompts = calls("session/prompt");
+		const result = await drain(runtime.stream({ ...model, contextWindow: 766_000 }, {
+			systemPrompt: "p".repeat(20_000), messages, tools,
+		}, { sessionId: "import", apiKey: "test-key" }));
+		expectOverflow(result);
+		expect(calls("session/prompt")).toBe(prompts);
+	});
+
 	it("budgets visible thinking when importing a reply, but not redacted thinking", async () => {
 		const { runtime, calls } = setup();
 		const original = await turn(runtime, [user("usage set 1000")], "original");
@@ -85,7 +125,7 @@ describe("context window guard", () => {
 		const messages = [user(filler(15_000))];
 		expectOverflow(await drain(runtime.stream(claude, { messages }, options)));
 		const largeTools = [{ ...tools[0]!, description: filler(4_000) }];
-		expectOverflow(await drain(runtime.stream(model, { messages, tools: largeTools }, { ...options, sessionId: "large-tools" })));
+		expectOverflow(await drain(runtime.stream(model, { messages: [user(filler(11_000))], tools: largeTools }, { ...options, sessionId: "large-tools" })));
 		expect(calls("session/prompt")).toBe(0);
 	});
 
@@ -129,9 +169,9 @@ describe("context window guard", () => {
 		const before = setup(history).runtime;
 		before.registerPiSession({ piSessionId: "parent", sessionFile: "/sessions/parent.jsonl", cwd: process.cwd(), parentSessionFile: undefined, parentPiSessionId: undefined, notify: undefined });
 		// Two turns whose text the guard would estimate at 30,000 tokens, which Antigravity measured at 1,000.
-		const firstUser = user(`usage set 1000 ${filler(15_000)}`);
+		const firstUser = user(`usage set 1000 ${filler(12_000)}`);
 		const firstReply = await turn(before, [firstUser], "parent");
-		const secondUser = user(`usage set 1000 ${filler(15_000)}`, 2);
+		const secondUser = user(`usage set 1000 ${filler(18_000)}`, 2);
 		const secondReply = await turn(before, [firstUser, firstReply, secondUser], "parent");
 		expect(secondReply.stopReason).toBe("stop");
 		const shared = [firstUser, firstReply, secondUser, secondReply];

@@ -68,7 +68,7 @@ Antigravity's own built-in tools, such as `run_command`, `read_file` and `invoke
 
 Antigravity keeps each conversation in its own database under `~/.gemini/pi-antigravity-acp/conversations`. The provider records which conversation holds which part of a Pi session's history, so a new prompt continues exactly the history Pi selected:
 
-- The provider reuses a running conversation when its history matches, or resumes it after a restart. If uploads still point to a previous process's temporary directory, the provider copies the conversation and gives the files stable paths.
+- The provider reuses a running conversation when its history matches, or resumes it after a restart. Each conversation gets the same private directory path on restart, so Antigravity can find uploaded files and reuse its cached prompt. Each launch creates the directory from scratch with fresh MCP credentials.
 - After `/fork`, `/tree` navigation, compaction or an edit, the provider copies the longest matching part of the selected history into a new conversation and imports the rest from Pi. The copy has its own files for uploaded media and large tool results. The original conversation stays intact.
 - When importing a tool result that exceeds Antigravity's 48 KiB inline limit, the provider attaches the full output as plain text to the original tool result. It counts toward the conversation's context window but takes no space in your next message.
 - Historical tool calls are never run again. A call with no selected result is recorded as an error that says no result was present. A result whose call is outside the selected history, a permission decision, and another provider's thinking are kept as labeled text. Antigravity's content filter can block a Claude reply that draws on a message holding such labeled thinking.
@@ -83,7 +83,9 @@ The provider gives Pi a **766,000-token context window** and sets `AGY_CLI_AUTO_
 
 Pi can compact between a tool call and the model's next reply. When that happens, the provider cancels the waiting Antigravity prompt and continues from Pi's summary and the messages Pi kept, including any completed tool results.
 
-The provider also checks every prompt and every set of tool results before sending them. It adds an estimate of the new content to Antigravity's own token count for the history that the conversation already holds. When the total would pass 766,000 tokens, the request fails with a context-overflow error, and Pi compacts and retries. The conversation then continues from Pi's summary, or your compaction extension's, rather than Antigravity's. The estimate counts one token per three bytes of text, including any thinking that Pi imports as text. Until Antigravity reports usage, the provider also estimates the cost of the agent prompt and Pi tool declarations. It can overestimate prose and underestimate dense strings of digits. Antigravity has no count yet for messages added to a rebuilt conversation, so the provider estimates those the same way. A rebuilt conversation can therefore compact somewhat sooner than one that Antigravity has already counted.
+The provider checks every prompt and set of tool results before sending them. It starts with Antigravity's last measured token count, then estimates new text, media and the formatting of messages and tool calls. Until the first measurement, it also budgets for the agent prompt and Pi's tool declarations. An import can reach the limit sooner than a conversation Antigravity has already measured.
+
+If the estimate exceeds the window, the provider reports a context overflow to Pi. It also checks for truncation and native summaries before it passes a tool call to Pi or accepts a reply. If Antigravity has shortened the history, the provider rejects the affected call or reply and reports the overflow. Pi can then compact and retry from its own history. If automatic compaction is off, use `/compact`.
 
 Antigravity limits a single user message to 191,985 bytes of text, including any Pi instructions sent with it. If the combined text would exceed that limit, the provider adds the user messages to the conversation first and sends a short continuation. It attaches any individual message over the limit as plain text. The full text counts toward the context window.
 
@@ -221,18 +223,20 @@ On first use of a custom Pi profile without a config, existing permission and up
 
 ### Prompt cache
 
-Run `/antigravity-acp status` or `/antigravity-acp doctor` to see the last ACP turn in this Pi process. The display shows how the provider opened the conversation and how many input tokens Antigravity read from cache. Reusing a process does not guarantee a cache hit. A new conversation can also have cache reads if a turn takes several model calls.
+Run `/antigravity-acp status` or `/antigravity-acp doctor` to compare cache reads on the first model request with totals for the whole turn. A turn can start with a cache miss and still show a high overall hit rate if later requests reuse the prompt after tool calls.
 
 For a per-turn record, filter `history-events.jsonl` for `stage: "prompt"`:
 
 ```bash
-jq 'select(.stage == "prompt") | {at, model, history, reason, warmMiss, copiedMessages, importedMessages, input, cacheRead}' \
+jq 'select(.stage == "prompt") | {at, cliVersion, model, history, reason, warmMiss, idleSeconds, firstInput, firstCacheRead, input, cacheRead}' \
   "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/antigravity-acp-provider/history-events.jsonl"
 ```
 
 `history` is `new` for an empty conversation, `warm` for a running one, `resume` for a reopened one or `materialize` for a copy or import. `warmMiss` explains why a running conversation could not continue. `reason` explains a rebuild. Neither field describes the model's cache decision.
 
-`input`, `cacheRead` and `cacheWrite` count fresh input, cache reads and cache writes across the turn. A missing counter is `null`, whereas `cacheRead: 0` means Antigravity reported no cached tokens. The percentage is the share of input tokens read from cache.
+`firstInput` and `firstCacheRead` count fresh and cached input on the first model request. `input`, `cacheRead` and `cacheWrite` count fresh input, cache reads and cache writes across the turn. A missing counter is `null`, whereas `cacheRead: 0` means Antigravity reported no cached tokens. The percentage is the share of input tokens read from cache.
+
+For `warm` and `resume`, `idleSeconds` measures the time since the previous turn finished. To see why the provider closed an idle process, look for an `eviction` event with the same `nativeSessionId`. Its reason is `idle` for a timeout or `capacity` when another session needed the slot. A `native-context-loss` event records whether Antigravity truncated the input or replaced history with a summary.
 
 ### Quota
 
@@ -267,7 +271,7 @@ A prompt has no limit on its total duration. Streaming progress resets a 10-minu
 
 If the ACP prompt ends while Pi is still executing a tool, the provider releases the abandoned ACP requests. A late Pi result then becomes part of the history rebuilt for a new prompt. The tool does not run again. Cancellation remains available. When a message arrives with only a permission decision pending, the provider has no tool result to attach it to, so it ends the waiting turn and the next prompt rebuilds the history with your message in it.
 
-The provider keeps up to four idle Antigravity processes for reuse, each for five minutes. A process with a running prompt or an open tool or permission request stays open until that work ends. A closed process's conversation can be restored later.
+The provider keeps up to four idle Antigravity processes for reuse, each for five minutes. Set `PI_ANTIGRAVITY_BINDING_IDLE_MS` before starting Pi to change the idle timeout in milliseconds. Keeping a process open does not extend Google's cache lifetime. A process with a running prompt or an open tool or permission request stays open until that work ends. A closed process's conversation can be restored later.
 
 System instructions travel separately from conversation history. If the instructions alone cannot fit alongside the short continuation, Pi reports an error and asks you to shorten them. ACP has no mid-prompt system-update request, so an instruction change received with tool or permission results finishes the existing prompt under its original instructions. The next prompt rebuilds the selected history and sends the new instructions with it.
 

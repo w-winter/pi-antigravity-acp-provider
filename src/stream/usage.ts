@@ -13,12 +13,12 @@ export function emptyUsage(): Usage {
 	};
 }
 
-/** Pi checks input + cacheRead for overflow. Multiple inferences report only the last context size, not its cache split. */
-export function contextUsage(usage: Usage, used: number | undefined, inferences: number): Usage {
+/** With multiple usage updates, Pi needs the latest context size rather than a whole turn's cache split. */
+export function contextUsage(usage: Usage, used: number | undefined, usageUpdates: number): Usage {
 	if (used === undefined) return usage;
-	if (inferences > 1) return { ...usage, input: used, cacheRead: 0, totalTokens: used };
+	if (usageUpdates > 1) return { ...usage, input: used, cacheRead: 0, totalTokens: used };
 	// Older agy releases counted cache reads twice. Only correct a proven single-inference discrepancy.
-	const duplicate = inferences === 1 && used === usage.totalTokens + usage.cacheRead;
+	const duplicate = usageUpdates === 1 && used === usage.totalTokens + usage.cacheRead;
 	return { ...usage, totalTokens: duplicate ? usage.totalTokens : used };
 }
 
