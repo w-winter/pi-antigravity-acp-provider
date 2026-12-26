@@ -27,7 +27,9 @@ npm run test:qualify   # live qualification: ACP behavior, branching, tool polic
 
 The offline tests drive scripted ACP agents in `test/fixtures/`. A global setup gives every offline run a throwaway `HOME`, so no test can change the developer's credentials or settings.
 
-The live tests use the cached Antigravity sign-in and the real conversation store, but a temporary provider catalogue. They delete every conversation they create. They use `gemini-helium-low` to keep quota use small. One test continues a conversation on `claude-sonnet-5-5-low`, which `-t '^(?!.*Claude)'` skips. Set `PI_ANTIGRAVITY_LIVE_ARTIFACTS` to a directory to keep a JSON record of each live turn, and set `PI_CODING_AGENT_DIR` to a directory whose `antigravity-acp-provider/config.json` chooses the `nativeTools` setting under test.
+Live tests use the cached Antigravity sign-in. Set `PI_CODING_AGENT_DIR` to a test profile whose `antigravity-acp-provider/config.json` selects `"preferMcp"` or `"all"`. Set `GEMINI_HOME` to a temporary directory to keep test conversations separate from your own, and `PI_ANTIGRAVITY_LIVE_ARTIFACTS` to a directory where you want to keep the JSON report. The live tests use `gemini-helium-low`. One test continues a conversation on `claude-sonnet-5-5-low`; `-t '^(?!.*Claude)'` skips it.
+
+`"blocked"` and `"none"` are experimental. Test them only with the offline fixtures in `npm run check`. The live suite rejects either mode before starting any tests and checks the mode again before each ACP launch, including during history reconstruction.
 
 CI checks Node 22.19.0 and 24: typecheck, tests, packing, the packed install, and `npm audit --audit-level=moderate`. Live tests are opt-in and never run in CI.
 
@@ -50,7 +52,7 @@ Pi 1.11.0 pins `semver` 7.8.5. The development install overrides it to 7.8.6 for
 A release qualifies when all of these hold:
 
 - Antigravity loads the conversations that the provider copies and imports.
-- The tool controls behind `"nativeTools": "blocked"` and `"none"` still work, and Pi's tools are declared directly instead of through `call_mcp_tool`.
+- Both supported modes (`"preferMcp"` and `"all"`) expose Pi tools directly alongside the built-in tools. Switching from `"all"` to `"preferMcp"` adds the MCP preference note and retains the selected conversation.
 - A large Pi tool list produces a warning that names the tools missing from the model request. Compare the warning with the last `gen_metadata` record. Include a workspace skill listed by Pi and one listed only by Antigravity to check that the model sees each once.
 - Ask for a marker at the end of a user message longer than 192,000 bytes and another in a PDF. Check that the markers remain available after reopening and forking.
 - The provider's context window stays below the release's compaction point.
@@ -59,7 +61,7 @@ Qualification runs on Apple silicon macOS with a signed-in account and uses real
 
 1. Read the candidate's archive URL from Google's `agy` release manifest (the `LATEST_URL` in `src/acp/cli-runtime.ts`), download the archive, and compute its SHA-512 and the SHA-256 of its `antigravity` binary.
 2. Put them in `QUALIFIED_CLI_RELEASE` with the version and a new `contractId`, then install the release with `/antigravity-acp update`.
-3. Run `npm run check`, then `PI_ANTIGRAVITY_LIVE_ARTIFACTS=/absolute/output/directory npm run test:qualify` once per `nativeTools` mode (`"all"`, `"preferMcp"`, `"blocked"`, `"none"`). These tests fork a conversation, alternate `/tree` branches, reopen both sessions, import compacted, other-provider, image and interrupted parallel history, continue a Gemini conversation on Claude, deliver steering while a Pi tool call is pending, hold a Pi tool call open for 200 seconds, and switch one conversation through all four `nativeTools` settings. They check the declared tools, both prompt notes and whether `"blocked"` prevents a shell command from creating a file. Fix any failing encoding in `src/acp/native-history.ts` and `src/acp/native-contract.ts`.
+3. Run `npm run check`, then run `npm run test:qualify` once with each supported profile (`"preferMcp"` and `"all"`). Check the reports for successful forks, `/tree` navigation, reopening, imports, steering, the 200-second tool call and the switch between supported modes. Investigate any missing tool declarations or unexpected history rebuilds.
 4. Check the compaction limit in the conversation's `gen_metadata` table (field `1.9.10.4`). If it changes, test `agy acp` directly with `AGY_CLI_AUTO_COMPACT_OVERRIDE` set to the proposed limit. Grow the conversation until Antigravity writes a checkpoint (step type 23). In `src/models.ts`, set `AGY_COMPACTION_LIMIT` to the verified limit and `CONTEXT_WINDOW` below the largest request that kept the full history. On 1.6.2, Gemini Helium recorded a limit of 512,000 tokens by default and 786,432 with either `840000` or `786432` as the override. With `786432`, the last request before the checkpoint used 780,097 input tokens including cached input. On 1.6.4, short requests to Helium, Claude Sonnet 5.5 and Claude Opus 5.5 all recorded 786,432 with the provider's override. The provider reports 766,000 tokens to Pi.
 
 Each conversation the provider creates records the contract it was written under, and the planner copies only from conversations of the active contract, so the first prompt of each session after a runtime change imports its selected history in full.

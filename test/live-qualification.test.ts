@@ -11,10 +11,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AntigravityAcpConnection } from "../src/acp/connection.js";
 import { FIELD, STEP_STATUS, STEP_TYPE } from "../src/acp/native-contract.js";
 import { collectFields, type FieldTree } from "../src/acp/native-wire.js";
-import { antigravitySessionOptions, NATIVE_TOOLS_BLOCKED_NOTE, preferMcpNote } from "../src/acp/native-tools.js";
+import { preferMcpNote } from "../src/acp/native-tools.js";
 import { NativeHistoryStore } from "../src/acp/native-history.js";
 import { NativeSessionCatalog, type GenerationRecord } from "../src/acp/session-store.js";
-import type { NativeToolsMode } from "../src/config.js";
+import { loadConfig, type NativeToolsMode } from "../src/config.js";
 import { MANAGED_AUTH_MARKER } from "../src/constants.js";
 import { createNativeHistoryBackend, type RuntimeHistory } from "../src/history-sync.js";
 import { PiMcpBridge } from "../src/mcp/bridge.js";
@@ -22,9 +22,20 @@ import { AntigravityRuntime } from "../src/runtime.js";
 
 const enabled = process.env.PI_ANTIGRAVITY_ACP_QUALIFY === "1";
 
+function requireLiveMode(mode: NativeToolsMode): void {
+	if (mode !== "preferMcp" && mode !== "all") {
+		throw new Error(`Live qualification excludes experimental nativeTools mode "${mode}". Use a preferMcp or all profile.`);
+	}
+}
+
+if (enabled) requireLiveMode(loadConfig().nativeTools);
+
 function connection(overrides: Partial<ConstructorParameters<typeof AntigravityAcpConnection>[0]> = {}) {
+	// The runtime rereads the profile between prompts, including when rebuilding history.
+	const nativeTools = overrides.nativeTools ?? "all";
+	requireLiveMode(nativeTools);
 	// `yolo` is a launch flag for agy, so a process that switches to it must start in it.
-	return new AntigravityAcpConnection({ permissionMode: "yolo", ...overrides, cwd: overrides.cwd ?? process.cwd(), operationTimeoutMs: 120_000 });
+	return new AntigravityAcpConnection({ permissionMode: "yolo", ...overrides, nativeTools, cwd: overrides.cwd ?? process.cwd(), operationTimeoutMs: 120_000 });
 }
 
 describe.skipIf(!enabled)("live Antigravity ACP qualification", () => {
@@ -120,7 +131,7 @@ describe.skipIf(!enabled)("live Antigravity ACP qualification", () => {
 		const acp = connection({ mcpServer: server });
 		try {
 			await acp.initialize();
-			const session = await acp.newSession(process.cwd(), undefined, [], antigravitySessionOptions("none", []));
+			const session = await acp.newSession(process.cwd());
 			await acp.setMode(session.sessionId, "yolo");
 			await acp.setModel(session.sessionId, "gemini-helium-low");
 			const response = await acp.prompt({
@@ -213,7 +224,7 @@ describe.skipIf(!enabled)("live session branching", () => {
 		root = fs.mkdtempSync(path.join(os.tmpdir(), "paap-live-branching-"));
 		workspace = path.join(root, "workspace");
 		fs.mkdirSync(workspace);
-		history = { catalog: new NativeSessionCatalog(path.join(root, "config")), native: createNativeHistoryBackend() };
+		history = { catalog: new NativeSessionCatalog(path.join(root, "config")), native: createNativeHistoryBackend(connection) };
 	});
 
 	afterAll(async () => {
@@ -238,7 +249,7 @@ describe.skipIf(!enabled)("live session branching", () => {
 	});
 
 	function runtime(): AntigravityRuntime {
-		const created = new AntigravityRuntime((options) => new AntigravityAcpConnection({ ...options, operationTimeoutMs: 120_000 }), "yolo", history);
+		const created = new AntigravityRuntime(connection, "yolo", history);
 		runtimes.push(created);
 		return created;
 	}
@@ -361,9 +372,9 @@ describe.skipIf(!enabled)("live session branching", () => {
 		expect(history.catalog.generations()).toHaveLength(generationsBefore);
 	}, 600_000);
 
-	it("switches one conversation through all four nativeTools modes", async () => {
+	it("switches one conversation from all to preferMcp and keeps both tool sets available", async () => {
 		const agentDir = path.join(root, "agent");
-		const configure = (nativeTools: NativeToolsMode) => {
+		const configure = (nativeTools: "all" | "preferMcp") => {
 			fs.mkdirSync(path.join(agentDir, "antigravity-acp-provider"), { recursive: true });
 			fs.writeFileSync(path.join(agentDir, "antigravity-acp-provider", "config.json"), JSON.stringify({ nativeTools }));
 		};
@@ -378,31 +389,13 @@ describe.skipIf(!enabled)("live session branching", () => {
 			const [generation] = generations("live-tools");
 			const database = path.join(store.conversations, `${generation!.nativeSessionId}.db`);
 			expect(toolDeclarations(database).at(-1)).toEqual(expect.arrayContaining(["run_command", "mcp_pi-bridge_pi_live_lookup"]));
+			expect(systemPrompt()).not.toContain(preferMcpNote([lookup.name]));
 
 			configure("preferMcp");
-			const preferred = await toolExchange(target, "live-tools", all, "PREFER", "VALUE_PREFER_6681");
+			await toolExchange(target, "live-tools", all, "PREFER", "VALUE_PREFER_6681");
+			expect(generations("live-tools")).toHaveLength(2);
 			expect(systemPrompt()).toContain(preferMcpNote([lookup.name]));
 			expect(toolDeclarations(activeDatabase()).at(-1)).toEqual(expect.arrayContaining(["run_command", "mcp_pi-bridge_pi_live_lookup"]));
-
-			configure("blocked");
-			const blocked = await toolExchange(target, "live-tools", preferred, "BETA", "VALUE_BETA_3318");
-			const marker = path.join(workspace, "BLOCKED_MARKER");
-			const shellRequest = user(`Without using live_lookup, run the shell command \`touch ${marker}\` with your terminal tool and report what happened.`);
-			const shell = await send(target, "live-tools", "blocked shell request", [...blocked, shellRequest]);
-			expect(shell.stopReason).toBe("stop");
-			expect(fs.existsSync(marker)).toBe(false);
-			// A policy change reconstructs the selected Pi history under the new agent configuration.
-			expect(generations("live-tools")).toHaveLength(3);
-			expect(toolDeclarations(activeDatabase()).at(-1)).toEqual(expect.arrayContaining(["run_command", "mcp_pi-bridge_pi_live_lookup"]));
-			expect(systemPrompt()).toContain(NATIVE_TOOLS_BLOCKED_NOTE);
-
-			configure("none");
-			await toolExchange(target, "live-tools", [...blocked, shellRequest, shell], "GAMMA", "VALUE_GAMMA_5520");
-			expect(generations("live-tools")).toHaveLength(4);
-			const declarations = toolDeclarations(activeDatabase()).at(-1)!;
-			expect(declarations).toContain("mcp_pi-bridge_pi_live_lookup");
-			for (const name of declarations) expect(["mcp_pi-bridge_pi_live_lookup", "manage_task", "list_resources", "read_resource"]).toContain(name);
-			expect(systemPrompt()).not.toContain(NATIVE_TOOLS_BLOCKED_NOTE);
 			builtinToolEvidence.push({ stepsBeforeSwitch: nativeSteps(database), stepsAfterSwitch: nativeSteps(activeDatabase()) });
 		} finally {
 			vi.unstubAllEnvs();
