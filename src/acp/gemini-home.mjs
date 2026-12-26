@@ -11,6 +11,12 @@ const MCP_CONFIG_VARIABLE = "PI_ANTIGRAVITY_MCP_CONFIG";
 const BUILT_IN_TOOL_MATCHER = "^(?:[^m]|m[^c]|mc[^p]|mcp[^_]).*$";
 /** The denial reason the model reads. It is printed inside single quotes, so it must not contain one. */
 const BUILT_IN_TOOL_DENIAL = "Built-in Antigravity tools are disabled in this session. Use the MCP tools instead.";
+/**
+ * Entries of the user's `~/.gemini/config` that the private home leaves out. The provider writes its own MCP
+ * configuration, hooks and agent. Pi sends its own instructions and skill list, so agy's global rules and skills
+ * would repeat them in every request and take space in agy's customization budget, which also holds Pi's tools.
+ */
+const EXCLUDED_CONFIG_ENTRIES = new Set(["mcp_config.json", "hooks.json", "agents", "AGENTS.md", "GEMINI.md", "skills", "skills.json"]);
 
 // The supervisor owns this temporary view and removes it on exit, including parent death.
 export function isolatedGeminiEnvironment(env) {
@@ -26,7 +32,7 @@ export function isolatedGeminiEnvironment(env) {
 	const config = path.join(home, "config");
 	fs.mkdirSync(config, { mode: 0o700 });
 	const sourceConfig = path.join(source, "config");
-	if (fs.existsSync(sourceConfig)) linkEntries(sourceConfig, config, new Set(["mcp_config.json", "hooks.json", "agents"]));
+	if (fs.existsSync(sourceConfig)) linkEntries(sourceConfig, config, EXCLUDED_CONFIG_ENTRIES);
 	const { [MCP_CONFIG_VARIABLE]: mcpConfig, ...agentEnv } = env;
 	// agy holds a server from this file to its configured call timeout, unlike one sent with the session.
 	if (mcpConfig) fs.writeFileSync(path.join(config, "mcp_config.json"), mcpConfig, { flag: "wx", mode: 0o600 });

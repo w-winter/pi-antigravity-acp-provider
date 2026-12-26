@@ -13,6 +13,12 @@ This file lists notable changes to this fork, newest first. The fork has no vers
 
 - Forks and tree moves could stop copying native history at the first upload. Reopening a conversation could also leave media pointing to a deleted temporary directory. The provider now copies the selected uploads and rewrites their paths in the new conversation.
 
+## 2026-12-26
+
+### Changed
+
+- Antigravity's system prompt repeated the global `AGENTS.md` and listed the global skills from `~/.gemini/config`, although Pi already sends its own instructions and skill list. Those skills also took room in Antigravity's 20,000-token customization budget, which also covers Pi's tool declarations. Each ACP process now leaves the global rules and skills out of its private view of `~/.gemini`. In a test with a real configuration, Antigravity's system prompt shrank from 67 KB to 40 KB. Standalone `agy` still uses them.
+
 ## 2026-12-23
 
 ### Changed

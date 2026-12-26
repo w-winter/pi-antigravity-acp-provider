@@ -35,6 +35,8 @@ interface PrivateHome {
 	mcp: string | null;
 	mcpMode: number | null;
 	leakedMcpVariable: boolean;
+	/** Entries of the private home's `config` directory. */
+	entries: string[];
 }
 
 /** Builds the private Gemini home for `nativeTools` over a user configuration that holds its own agent, hooks and MCP servers. */
@@ -45,6 +47,11 @@ function privateHome(nativeTools: string, mcpConfig?: string) {
 	fs.writeFileSync(path.join(config, "hooks.json"), "USER_HOOKS");
 	fs.writeFileSync(path.join(config, "mcp_config.json"), "USER_MCP");
 	fs.writeFileSync(path.join(config, "agents", "own.md"), "USER_AGENT");
+	fs.mkdirSync(path.join(config, "skills", "own-skill"), { recursive: true });
+	fs.writeFileSync(path.join(config, "skills", "own-skill", "SKILL.md"), "USER_SKILL");
+	fs.writeFileSync(path.join(config, "skills.json"), "{}");
+	fs.writeFileSync(path.join(config, "AGENTS.md"), "USER_RULES");
+	fs.writeFileSync(path.join(config, "config.json"), "{}");
 	const entry = fileURLToPath(new URL("../src/acp/gemini-home.mjs", import.meta.url));
 	const script = `
 		import fs from 'node:fs'; import path from 'node:path';
@@ -55,7 +62,7 @@ function privateHome(nativeTools: string, mcpConfig?: string) {
 		const hooks = read('hooks.json');
 		console.log(JSON.stringify({ agent: read('agents/pi-client.md'), hooks: hooks && JSON.parse(hooks), mcp: read('mcp_config.json'),
 			mcpMode: fs.existsSync(path.join(config, 'mcp_config.json')) ? fs.statSync(path.join(config, 'mcp_config.json')).mode & 0o777 : null,
-			leakedMcpVariable: 'PI_ANTIGRAVITY_MCP_CONFIG' in env }));
+			leakedMcpVariable: 'PI_ANTIGRAVITY_MCP_CONFIG' in env, entries: fs.readdirSync(config) }));
 	`;
 	// SAFETY: the script prints one PrivateHome object as JSON.
 	const home = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" })) as PrivateHome;
@@ -85,6 +92,16 @@ it.each([["none", true, true], ["blocked", false, true], ["preferMcp", false, fa
 		}
 	},
 );
+
+it("leaves out the user's global rules and skills, which Pi already sends, and links the rest of the configuration", () => {
+	const { home, root } = privateHome("preferMcp");
+	try {
+		expect(home.entries).toContain("config.json");
+		for (const name of ["AGENTS.md", "skills", "skills.json"]) expect(home.entries).not.toContain(name);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
 
 it("denies Antigravity's built-in tools and lets MCP tools through", () => {
 	const { home, root } = privateHome("blocked");

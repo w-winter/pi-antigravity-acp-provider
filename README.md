@@ -35,7 +35,7 @@ Pi keeps the terminal, the tools and the session history. Antigravity runs the m
                                           Gemini and Claude models
 ```
 
-Each `agy acp` process gets a private, temporary view of `~/.gemini`. It links your sign-in and the rest of that directory, but leaves out your `mcp_config.json`, `agy` hooks and custom agents, and holds the provider's own versions of them instead.
+Each `agy acp` process gets a private, temporary view of `~/.gemini`. It links your sign-in and the rest of that directory, but leaves out your `mcp_config.json`, `agy` hooks and custom agents, and holds the provider's own versions of them instead. It also leaves out the global rules (`AGENTS.md`, `GEMINI.md`) and skills in `~/.gemini/config`, because Pi sends its own instructions and skill list. Standalone `agy` reads `~/.gemini` directly and still uses them.
 
 ### One turn, with a tool call
 
