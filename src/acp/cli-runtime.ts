@@ -23,12 +23,12 @@ interface QualifiedCliRelease {
 }
 
 export const QUALIFIED_CLI_RELEASE: QualifiedCliRelease = Object.freeze({
-	version: "1.6.2",
+	version: "1.6.4",
 	platform: "darwin-aarch64",
-	binarySha256: "9c31842f91de3cdf2ea6569debb2d22784ba75cefe0d7fc010c1153be94e2acd",
-	archiveUrl: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.2-5702762789470208/darwin-arm/cli_mac_arm64.tar.gz",
-	archiveSha512: "3acd4381990493ae9380b7870e76602c85d28abe00c6335b3b09be1aaf12dcbeb784ceddea4d2ad3c98f2a4b3c7eefccf0e880c9235a5aeec7b89ab643630ec0",
-	contractId: "agy-cli-1.6.2-darwin-aarch64-v1",
+	binarySha256: "13582618a5470511c1fdecfb77f725757076785defb807e6803a06413e43f926",
+	archiveUrl: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/darwin-arm/cli_mac_arm64.tar.gz",
+	archiveSha512: "e250fdfbb7203499e66f1516668378a42695ce4500808cfc2bed571579c0f567d66fd7918c60782021685642cf4ac1ccb371f8785e5b3c69b6ea97b6b43c31e9",
+	contractId: "agy-cli-1.6.4-darwin-aarch64-v1",
 });
 
 const LATEST_URL = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json";

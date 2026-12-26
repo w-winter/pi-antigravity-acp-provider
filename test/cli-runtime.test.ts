@@ -205,13 +205,13 @@ describe("qualified CLI installation", () => {
 
 describe("CLI update eligibility", () => {
 	it("reports an unqualified latest release as pending and installs only the pinned release", async () => {
-		latestVersion = "1.6.3";
+		latestVersion = "99.0.0";
 		await expect(checkCliRuntimeUpdate()).resolves.toEqual({
-			installedVersion: undefined, latestVersion: "1.6.3", approvedVersion: QUALIFIED_CLI_RELEASE.version,
-			pendingVersion: "1.6.3", updateAvailable: true, managed: true,
+			installedVersion: undefined, latestVersion: "99.0.0", approvedVersion: QUALIFIED_CLI_RELEASE.version,
+			pendingVersion: "99.0.0", updateAvailable: true, managed: true,
 		});
 		await expect(ensureCliRuntimeReady()).resolves.toEqual({
-			kind: "ready-with-pending-release", runningVersion: QUALIFIED_CLI_RELEASE.version, pendingVersion: "1.6.3",
+			kind: "ready-with-pending-release", runningVersion: QUALIFIED_CLI_RELEASE.version, pendingVersion: "99.0.0",
 		});
 		expect(fetchMock.mock.calls.filter(([url]) => url === QUALIFIED_CLI_RELEASE.archiveUrl)).toHaveLength(1);
 		await expect(checkCliRuntimeUpdate()).resolves.toMatchObject({ updateAvailable: false });

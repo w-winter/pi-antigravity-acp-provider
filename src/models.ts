@@ -9,7 +9,7 @@ export const PROVIDER_ID = "antigravity-acp";
 export const API_ID = "antigravity-acp";
 
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } as const;
-/** agy acp 1.6.2 caps the override at 75% of Gemini's 1,048,576 tokens. Without it, agy compacts at 512,000. */
+/** agy acp reports this threshold for Gemini and Claude with the provider's override. */
 export const AGY_COMPACTION_LIMIT = 786_432;
 /** Leave about 20,000 tokens for estimation error so Pi can compact first. */
 const CONTEXT_WINDOW = 766_000;

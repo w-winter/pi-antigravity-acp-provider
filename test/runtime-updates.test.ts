@@ -24,7 +24,7 @@ beforeEach(() => {
 	binary = path.join(home, ".local", "opt", "pi-antigravity-acp", "versions", QUALIFIED_CLI_RELEASE.binarySha256, "agy");
 	vi.stubEnv("PI_CODING_AGENT_DIR", path.join(home, ".pi", "agent"));
 	pinFixtureDigests(new Map([[sha256(fixture), QUALIFIED_CLI_RELEASE.binarySha256]]));
-	latestVersion = "1.6.3";
+	latestVersion = "99.0.0";
 	fetchMock = vi.fn<typeof fetch>(async (url) => {
 		if (url === QUALIFIED_CLI_RELEASE.archiveUrl) return new Response("corrupt archive");
 		return Response.json({
@@ -47,8 +47,8 @@ describe("CLI updates through the provider facade", () => {
 	it("retains the qualified CLI and translates pending release status for extension callers", async () => {
 		installQualifiedCli(home, fixture);
 		await expect(checkAntigravityAcpUpdate(true)).resolves.toMatchObject({
-			installedVersion: QUALIFIED_CLI_RELEASE.version, latestVersion: "1.6.3", approvedVersion: QUALIFIED_CLI_RELEASE.version,
-			updateAvailable: false, approvalPending: false, pendingVersion: "1.6.3", managed: true,
+			installedVersion: QUALIFIED_CLI_RELEASE.version, latestVersion: "99.0.0", approvedVersion: QUALIFIED_CLI_RELEASE.version,
+			updateAvailable: false, approvalPending: false, pendingVersion: "99.0.0", managed: true,
 			launch: { command: binary, source: "managed" },
 		});
 		fetchMock.mockClear();
@@ -64,11 +64,11 @@ describe("CLI updates through the provider facade", () => {
 	it("reports each pending version once per Pi process", async () => {
 		installQualifiedCli(home, fixture);
 		const announced = new Set<string>();
-		expect(pendingReleaseNotice(await checkAntigravityAcpUpdate(), announced)).toMatch(/1\.6\.3.*qualification/);
+		expect(pendingReleaseNotice(await checkAntigravityAcpUpdate(), announced)).toMatch(/99\.0\.0.*qualification/);
 		expect(pendingReleaseNotice(await checkAntigravityAcpUpdate(), announced)).toBeUndefined();
-		latestVersion = "1.6.4";
-		expect(pendingReleaseNotice(await checkAntigravityAcpUpdate(true), announced)).toMatch(/1\.6\.4/);
-		expect([...announced]).toEqual(["1.6.3", "1.6.4"]);
+		latestVersion = "99.0.1";
+		expect(pendingReleaseNotice(await checkAntigravityAcpUpdate(true), announced)).toMatch(/99\.0\.1/);
+		expect([...announced]).toEqual(["99.0.0", "99.0.1"]);
 	});
 
 	it("does not report a notice when the latest release is qualified", async () => {

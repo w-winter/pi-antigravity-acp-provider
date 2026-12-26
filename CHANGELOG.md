@@ -29,6 +29,7 @@ This file lists notable changes to this fork, newest first. The fork has no vers
 
 ### Changed
 
+- `agy` 1.6.4 prioritizes MCP tools over skill, workflow and subagent summaries from the same scope when they exceed the 20,000-token customization budget. It also corrects audio token estimates and skips individual tools with malformed schemas instead of failing the first prompt. Existing sessions rebuild from Pi's selected history on their next prompt.
 - Antigravity's system prompt repeated the global `AGENTS.md` and listed the global skills from `~/.gemini/config`, although Pi already sends its own instructions and skill list. Those skills also took room in Antigravity's 20,000-token customization budget, which also covers Pi's tool declarations. Each ACP process now leaves the global rules and skills out of its private view of `~/.gemini`. In a test with a real configuration, Antigravity's system prompt shrank from 67 KB to 40 KB. Standalone `agy` still uses them.
 
 ## 2026-12-23
