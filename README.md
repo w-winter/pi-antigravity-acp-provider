@@ -240,6 +240,8 @@ For `warm` and `resume`, `idleSeconds` measures the time since the previous turn
 
 ### Quota
 
+Pi estimates token costs at API rates. For [Gemini Carbon](https://aistudio.google.com/docs/pricing#gemini-4-carbon) and [Gemini Neon](https://aistudio.google.com/docs/pricing#gemini-4-neon), Pi uses Google's standard rates for input, output (including thinking), and cached input. These estimates are separate from your Antigravity subscription charges and quota.
+
 `/antigravity-acp quota` shows each Antigravity quota group with the remaining percentage and UTC reset time of each limit, followed by this Pi process's token totals. Quota is read with `agy usage --json`, which runs no model turn, and cached for 60 seconds. Other Pi extensions can request the same snapshot:
 
 ```ts

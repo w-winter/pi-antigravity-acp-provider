@@ -31,8 +31,8 @@ describe("costRatesFor", () => {
 		expect(costRatesFor("gemini-helium-xhigh")).toEqual(expected);
 	});
 
-	it("rates Carbon at the models.dev catalog prices", () => {
-		expect(costRatesFor("gemini-4-carbon")).toEqual({ input: 2, output: 10, cacheRead: 0.1, cacheWrite: 0 });
+	it("rates Carbon at Google's standard API prices", () => {
+		expect(costRatesFor("gemini-4-carbon")).toEqual({ input: 4, output: 20, cacheRead: 0.2, cacheWrite: 0 });
 	});
 
 	it("keeps unknown families at zero rates instead of guessing", () => {
@@ -48,6 +48,18 @@ describe("costRatesFor", () => {
 });
 
 describe("usageFromPrompt cost accounting", () => {
+	it("prices Neon input, output including thoughts, and implicit cache reads at Google's standard rates", () => {
+		const [neon] = projectModels([{ modelId: "gemini-4-neon-xhigh", name: "Gemini 4 Neon (Xhigh)" }]);
+		const usage = usageFromPrompt({
+			stopReason: "end_turn",
+			usage: { inputTokens: 100_000, outputTokens: 10_000, thoughtTokens: 3000, cachedReadTokens: 200_000, totalTokens: 310_000 },
+		}, neon);
+		expect(usage.cost.input).toBeCloseTo(0.3, 6);
+		expect(usage.cost.output).toBeCloseTo(0.15, 6);
+		expect(usage.cost.cacheRead).toBeCloseTo(0.03, 6);
+		expect(usage.cost.total).toBeCloseTo(0.48, 6);
+	});
+
 	it("prices the turn from the model's catalog rates", () => {
 		const flash = FALLBACK_MODELS.find((model) => model.id === "gemini-3.8-flash")!;
 		const usage = usageFromPrompt(

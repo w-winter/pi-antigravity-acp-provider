@@ -21,7 +21,7 @@ describe("projectModels", () => {
 				xhigh: null,
 			},
 		});
-		expect(carbon?.cost.input).toBe(2);
+		expect(carbon?.cost.input).toBe(4);
 	});
 
 	it.each(["low", "medium", "high"])("splits a known %s suffix without truncating the base", (effort) => {
