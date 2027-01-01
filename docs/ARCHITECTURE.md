@@ -253,15 +253,11 @@ The next request is planned as in section 6. A conversation whose row counts sti
 
 ## 8. Model switching
 
-Before every new prompt, compare Pi's `model.id` with `binding.effectiveModelId` and current session capabilities:
+Before each new prompt, `resolveAcpModelId` combines Pi's model and reasoning level into an ACP model ID. If the session has a different model selected, `setModel` applies the requested ID before the provider sends the prompt. When the session has separate model and effort selectors, both must confirm the selection. A selection error stops the prompt.
 
-- if equal: no call;
-- if available and different: call `unstable_setSessionModel`, update binding only after success;
-- if method changed in newer ACP: use a capability/version adapter with an integration fixture;
-- if unsupported or the call fails: return a precise model error and do not prompt on the stale model; ACP `session/new` has no model parameter, so there is no valid fallback until another model-control method is explicitly implemented and tested;
-- never silently continue on the old model.
+`inspectPrompt` compares the active ACP model ID (`binding.modelId`) with each new generation during the context check. In `gen_metadata`, field `1.19` gives the response model. For Gemini 4 Neon, `ModelUsageStats.model` (field `1.4.1`) identifies the effort level. For other models, the provider reads the effort label from `model_display_name` (field `1.21`). The server's reasoning budget cannot be inferred from these fields.
 
-Store `responseModel` from per-model usage/current updates where possible. Pi model selection and Gemini's auto-router can differ; diagnostics should make that visible.
+The provider logs a `model-mismatch` event for every mismatch, including the native generation index, and warns the owning Pi session once per ACP turn. The `prompt` event records the last generation's `responseModel` and `recordedEffort`, plus `modelMismatches` and `unverifiedGenerations` for the whole turn. A missing response model or an undetermined effort for an otherwise matching tiered model counts as unverified.
 
 ## 9. Tool topology
 

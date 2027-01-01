@@ -26,8 +26,8 @@ export interface SharedRuntime {
 // Pi loads every extension instance without a module cache, so the record lives on globalThis.
 const KEY = Symbol.for("pi-antigravity-acp:runtime");
 const slots = globalThis as unknown as Record<symbol, SharedRuntime | undefined>;
-// 5: conversation-specific homes and context checks at tool and reply boundaries.
-const STATE_REVISION = 5;
+// 6: per-turn model and effort diagnostics.
+const STATE_REVISION = 6;
 // This fork can upgrade agy without changing its npm package version.
 const RUNTIME_VERSION = `${PACKAGE_VERSION}:${QUALIFIED_CLI_RELEASE.contractId}`;
 

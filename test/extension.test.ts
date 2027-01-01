@@ -1,16 +1,23 @@
 import { normalizeContext, type Context, type Model } from "@earendil-works/pi-ai";
+import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Type } from "typebox";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { testHistory, type TestHistory } from "./helpers/native-history.js";
 import { useQualifiedPlatform } from "./helpers/qualified-cli.js";
 import { AntigravityAcpConnection } from "../src/acp/connection.js";
 import { AntigravityAcpError } from "../src/acp/errors.js";
+import { NativeHistoryStore } from "../src/acp/native-history.js";
+import { ProtoWriter } from "../src/acp/native-wire.js";
 import type { AntigravityQuotaSnapshot } from "../src/acp/usage-quota.js";
 import { QUOTA_REQUEST_CHANNEL } from "../src/constants.js";
+import type { NativeHistoryBackend } from "../src/history-sync.js";
 import { PERMISSION_TOOL_NAME } from "../src/runtime.js";
 import {
 	createFakeContext,
@@ -223,6 +230,83 @@ describe("extension entry point", () => {
 		for (const { pi, ctx } of loaded.splice(0)) await pi.emit("session_shutdown", { reason: "quit" }, ctx);
 
 		expect(connections.every((connection) => !connection.process.alive)).toBe(true);
+	});
+
+	async function generationLog(sessionId: string) {
+		const { pi, ctx } = await load(sessionId);
+		await pi.emit("session_start", { reason: "startup" }, ctx);
+		const provider = pi.providers[0];
+		assert.isDefined(provider);
+		const native = new NativeHistoryStore(root);
+		const id = randomUUID();
+		await native.materialize({ destinationId: id, cwd: root, prefix: undefined, records: [] });
+		const backend: NativeHistoryBackend = history.native;
+		backend.promptStats = (_session, ...args) => native.promptStats(id, ...args);
+		const db = new DatabaseSync(path.join(native.conversations, id + ".db"));
+		const insert = db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)");
+		const add = (idx: number, response: string, displayName: string, usageModel: number) => {
+			const chat = new ProtoWriter().bytes(4, new ProtoWriter().varint(1, usageModel).finish())
+				.string(19, response).string(21, displayName).finish();
+			insert.run(idx, new ProtoWriter().bytes(1, chat).finish());
+		};
+		return { pi, ctx, provider, add, db };
+	}
+
+	it("warns before a tool on a tier change, logs each mismatch once and still completes the turn", async () => {
+		const sessionId = "routing";
+		const { pi, ctx, provider, add, db } = await generationLog(sessionId);
+		const tools = [{ name: "echo", description: "Echo", parameters: Type.Object({ text: Type.String() }) }];
+		const run = (messages: Context["messages"]) => provider.streamSimple(
+			{ ...model, id: "gemini-4-neon-xhigh" }, normalizeContext({ messages, tools }), { sessionId, apiKey: "test-key" },
+		).result();
+		try {
+			add(0, "gemini-4-neon", "Gemini Neon (XHigh)", 1535);
+			add(1, "gemini-4-neon", "", 1533);
+			const prompt = user("use bridge");
+			const slice = await run([prompt]);
+			const call = slice.content.find(block => block.type === "toolCall");
+			if (call?.type !== "toolCall") throw new Error("Missing tool call");
+			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringMatching(/gemini-4-neon-xhigh.*medium/iu), "warning");
+
+			add(2, "gemini-4-helium", "Gemini Helium (XHigh)", 1559);
+			add(3, "", "Gemini Neon (XHigh)", 1535);
+			add(4, "gemini-4-neon", "Gemini Neon (XHigh)", 1535);
+			const reply = await run([prompt, slice, {
+				role: "toolResult", toolCallId: call.id, toolName: call.name, content: [{ type: "text", text: "done" }], isError: false, timestamp: 2,
+			}]);
+			expect(reply.stopReason).toBe("stop");
+			expect(ctx.ui.notify.mock.calls.filter(([, level]) => level === "warning")).toHaveLength(1);
+			const events = fs.readFileSync(path.join(history.root, "history-events.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+			expect(events.filter(event => event.stage === "model-mismatch")).toMatchObject([
+				{ piSessionId: sessionId, model: "gemini-4-neon-xhigh", responseModel: "gemini-4-neon", recordedEffort: "medium" },
+				{ piSessionId: sessionId, model: "gemini-4-neon-xhigh", responseModel: "gemini-4-helium" },
+			]);
+			expect(events.at(-1)).toMatchObject({ modelMismatches: 2, unverifiedGenerations: 1 });
+			const command = pi.commands.get("antigravity-acp");
+			assert.isDefined(command);
+			const ui: Pick<ExtensionCommandContext["ui"], "notify"> = { notify: vi.fn() };
+			// SAFETY: The doctor command only uses the fixture's notification API.
+			await command.handler("doctor", { ui } as ExtensionCommandContext);
+			expect(ui.notify).toHaveBeenCalledWith(expect.stringMatching(/gemini-4-neon-xhigh[\s\S]*gemini-4-neon.*xhigh.*2 mismatches.*1 unverified/iu), "info");
+		} finally { db.close(); }
+	});
+
+	it("recognizes Helium's response ID, distinguishes missing effort and warns on a final reply with the wrong tier", async () => {
+		const sessionId = "helium";
+		const { ctx, provider, add, db } = await generationLog(sessionId);
+		try {
+			add(0, "gemini-4-helium", "Gemini Helium (XHigh)", 1559);
+			add(1, "gemini-4-helium", "", 0);
+			add(2, "gemini-4-helium", "Gemini Helium (High)", 1556);
+			const reply = await provider.streamSimple(
+				{ ...model, id: "gemini-helium-xhigh" }, normalizeContext({ messages: [user("hello")] }), { sessionId, apiKey: "test-key" },
+			).result();
+			expect(reply.stopReason).toBe("stop");
+			expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringMatching(/gemini-helium-xhigh.*\bhigh\b/iu), "warning");
+			const log = fs.readFileSync(path.join(history.root, "history-events.jsonl"), "utf8");
+			const events = log.trim().split("\n").map(line => JSON.parse(line));
+			expect(events.at(-1)).toMatchObject({ modelMismatches: 1, unverifiedGenerations: 1 });
+		} finally { db.close(); }
 	});
 
 	it("shows the latest prompt's native history path and cache read share separately from process totals", async () => {

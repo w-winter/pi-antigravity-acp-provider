@@ -213,6 +213,27 @@ export function splitEffortSuffix(modelId: string): { base: string; effort: Mode
 	return { base: match[1], effort: match[2] as ModelEffort };
 }
 
+function modelVariant(id: string) {
+	if (id === "gemini-pro-agent") return { base: "gemini-3.1-pro", effort: "high" } as const;
+	const variant = splitEffortSuffix(id);
+	const base = variant?.base ?? id;
+	return { base: base === "gemini-helium" ? "gemini-4-helium" : base, effort: variant?.effort };
+}
+
+/** Compare the selected ACP variant with the response ID and the effort recorded by agy. */
+export function checkResponseModel(
+	requested: string, responseModel: string | null, recordedEffort: ModelEffort | null,
+): "match" | "mismatch" | "unverified" {
+	if (!responseModel) return "unverified";
+	const selected = modelVariant(requested);
+	const response = modelVariant(responseModel);
+	if (response.base !== selected.base) return "mismatch";
+	if (!selected.effort) return "match";
+	if (response.effort && response.effort !== selected.effort) return "mismatch";
+	if (recordedEffort && recordedEffort !== selected.effort) return "mismatch";
+	return response.effort || recordedEffort ? "match" : "unverified";
+}
+
 function matchesAcpFamily(modelId: string, variant: string): boolean {
 	const base = splitEffortSuffix(modelId)?.base ?? modelId;
 	return !base.startsWith("gemini-4-") || (splitEffortSuffix(variant)?.base ?? variant) === base;
@@ -305,7 +326,7 @@ function baseModel(
 	};
 }
 
-function effortFromName(name: string): { baseName: string; effort: Effort } | undefined {
+export function effortFromName(name: string): { baseName: string; effort: Effort } | undefined {
 	const match = name.trim().match(/^(.+?)\s*\(([a-z]+)\)$/iu);
 	const label = match?.[2]?.toLowerCase();
 	if (!match?.[1] || !label || !isEffortLabel(label)) return undefined;
@@ -335,6 +356,6 @@ function titleFromId(id: string): string {
 		.join(" ");
 }
 
-function validModelId(id: string): boolean {
+export function validModelId(id: string): boolean {
 	return id.length > 0 && id.length <= 128 && !/[\u0000-\u001f\u007f]/u.test(id);
 }

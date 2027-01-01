@@ -447,7 +447,10 @@ export class AntigravityRuntime {
 					await this.dropBinding(key, binding);
 					throw new AntigravityAcpError("process_exit", "Antigravity ACP connection closed before prompting");
 				}
-				binding.turn = { count: conversation.length, digest: claims.digest(conversation.length), slice: undefined, instructions, stats: undefined };
+				binding.turn = {
+					count: conversation.length, digest: claims.digest(conversation.length), slice: undefined, instructions, stats: undefined,
+					modelCheck: { responseModel: null, recordedEffort: null, modelMismatches: 0, unverifiedGenerations: 0 },
+				};
 				// Until a receipt verifies the reply, the native history may hold more than its tip.
 				binding.generation.dirty = true;
 				binding.contextUsed = undefined;

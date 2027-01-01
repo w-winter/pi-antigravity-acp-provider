@@ -10,7 +10,7 @@ import { Value } from "typebox/value";
 
 import type { AntigravityAcpConnection } from "./acp/connection.js";
 import { QUALIFIED_CLI_RELEASE } from "./acp/cli-runtime.js";
-import type { PromptHistory, WarmMiss } from "./acp/history-events.js";
+import type { PromptHistory, PromptModelCheck, WarmMiss } from "./acp/history-events.js";
 import { AntigravityAcpError } from "./acp/errors.js";
 import type { NativePromptStats } from "./acp/native-history.js";
 import { declaredPiTool, type AntigravitySessionOptions } from "./acp/native-tools.js";
@@ -22,6 +22,7 @@ import { PERMISSION_RESULT_KIND, PERMISSION_TOOL_NAME } from "./constants.js";
 import type { HistoryClaims } from "./history.js";
 import type { ContinuationVerdict, GenerationState, HistorySync, TurnLedger } from "./history-sync.js";
 import { PiMcpBridge, piToolFingerprint, planToolProjection, type PiToolInvocation, type ToolOmission } from "./mcp/bridge.js";
+import { checkResponseModel } from "./models.js";
 import { adaptPromptToCapabilities, buildLivePrompt } from "./stream/context.js";
 import type { PiEventWriter } from "./stream/pi-events.js";
 import type { promptInputCounts } from "./stream/usage.js";
@@ -62,7 +63,7 @@ export interface Binding {
 	/** The native conversation this process writes and the Pi history it verifiably holds. */
 	generation: GenerationState;
 	/** Present while an ACP prompt runs: the Pi history it received and any slice awaiting results. */
-	turn: (TurnLedger & { stats: NativePromptStats | undefined }) | undefined;
+	turn: (TurnLedger & { stats: NativePromptStats | undefined; modelCheck: PromptModelCheck }) | undefined;
 	writer: PiEventWriter | undefined;
 	permission: PendingPermission | undefined;
 	pendingTools: Map<string, PendingPiTool>;
@@ -358,11 +359,29 @@ export function identityRejected(binding: Binding | undefined): boolean {
 }
 
 /** Check before releasing a tool call or accepting a reply, while the last verified receipt still marks the start. */
-function inspectPrompt(binding: Binding, sync: HistorySync): NativePromptStats {
+function inspectPrompt(binding: Binding, sync: HistorySync): NativePromptStats & PromptModelCheck {
 	const { turn, generation: { record, tip } } = binding;
 	if (!turn) throw new AntigravityAcpError("protocol", "Cannot inspect an inactive prompt");
 	const nativeSessionId = record.nativeSessionId;
-	const stats = sync.history.native.promptStats(nativeSessionId, tip.boundary, turn.stats);
+	const { modelCheck } = turn;
+	const stats = sync.history.native.promptStats(nativeSessionId, tip.boundary, turn.stats, (index, { responseModel, recordedEffort }) => {
+		modelCheck.responseModel = responseModel;
+		modelCheck.recordedEffort = recordedEffort;
+		const result = checkResponseModel(binding.modelId, responseModel, recordedEffort);
+		if (result === "unverified") modelCheck.unverifiedGenerations++;
+		if (result !== "mismatch") return;
+		modelCheck.modelMismatches++;
+		sync.events.append("warning", "model-mismatch", {
+			nativeSessionId, piSessionId: ownerPiSessionId(record.owner) ?? null, generationIndex: index,
+			model: binding.modelId, responseModel, recordedEffort, cliVersion: QUALIFIED_CLI_RELEASE.version,
+		});
+		if (modelCheck.modelMismatches === 1) {
+			sync.registration(record.owner)?.notify?.(
+				`Antigravity model mismatch: requested ${binding.modelId}, response model ${responseModel}, recorded effort ${recordedEffort ?? "unknown"}.`,
+				"warning",
+			);
+		}
+	});
 	turn.stats = stats;
 	if (stats.nativeTruncation || stats.nativeCheckpoint) {
 		sync.events.append("error", "native-context-loss", {
@@ -372,7 +391,7 @@ function inspectPrompt(binding: Binding, sync: HistorySync): NativePromptStats {
 		throw new AntigravityAcpError("context_overflow",
 			"Antigravity shortened the selected history because it exceeds the context window. Compact in Pi before continuing.");
 	}
-	return stats;
+	return { ...stats, ...modelCheck };
 }
 
 /** A shortened history must not authorize a Pi tool call or a permission decision. */

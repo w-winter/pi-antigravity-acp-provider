@@ -16,7 +16,6 @@ import {
 	NativeHistoryStore,
 	type MaterializeRequest,
 	type NativeBoundary,
-	type NativePromptStats,
 	type SourceInspection,
 } from "./acp/native-history.js";
 import {
@@ -47,7 +46,7 @@ export type RuntimeIdentity =
 export interface NativeHistoryBackend {
 	identity(): RuntimeIdentity;
 	counts(nativeSessionId: string): NativeBoundary;
-	promptStats(id: string, from: NativeBoundary, previous?: NativePromptStats): NativePromptStats;
+	promptStats: NativeHistoryStore["promptStats"];
 	declaredTools(nativeSessionId: string, firstGenerator: number): ReadonlySet<string> | undefined;
 	needsUploadRelocation(nativeSessionId: string, privateHome: string): boolean;
 	inspectSource(nativeSessionId: string): Promise<SourceInspection>;
@@ -76,7 +75,7 @@ export function createNativeHistoryBackend(
 				: { qualified: false, contractId: `unqualified:${contract.reason}`, reason: contract.reason };
 		},
 		counts: (id) => store.counts(id),
-		promptStats: (id, from, previous) => store.promptStats(id, from, previous),
+		promptStats: store.promptStats.bind(store),
 		declaredTools: (id, firstGenerator) => store.declaredTools(id, firstGenerator),
 		needsUploadRelocation: (id, home) => store.needsUploadRelocation(id, home),
 		inspectSource: (id) => store.inspectSource(id),

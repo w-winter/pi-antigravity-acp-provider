@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { errorMessage } from "./errors.js";
-import type { NativePromptStats } from "./native-history.js";
+import type { GenerationModel, NativePromptStats } from "./native-history.js";
 
 export type HistoryEventLevel = "debug" | "info" | "warning" | "error";
 
@@ -24,8 +24,14 @@ export type PromptHistory = {
 	reason: RebuildReason | null;
 };
 
+/** Latest generation's labels and counts across the entire ACP turn. */
+export type PromptModelCheck = GenerationModel & {
+	modelMismatches: number;
+	unverifiedGenerations: number;
+};
+
 /** One ACP turn, including any parked tools and steering. Missing counts are not cache misses. */
-export type PromptObservation = PromptHistory & NativePromptStats & {
+export type PromptObservation = PromptHistory & NativePromptStats & PromptModelCheck & {
 	nativeSessionId: string;
 	piSessionId: string | null;
 	model: string;

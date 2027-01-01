@@ -2,6 +2,12 @@
 
 This file lists notable changes to this fork, newest first. The fork has no version numbers of its own, so changes are grouped by the date they landed on main. It started from upstream 0.1.21 ([`4e827f6`](https://github.com/zacbemis/pi-antigravity-acp-provider/commit/4e827f6)). Upstream's [release notes](docs/releases/) cover earlier history. Each entry says what was wrong or missing, then what the provider does now.
 
+## 2027-01-01
+
+### Added
+
+- Pi warns when Antigravity reports a different model or reasoning level than requested. `/antigravity-acp doctor` and `/antigravity-acp status` show the last turn's results, and `history-events.jsonl` records each mismatch.
+
 ## 2026-12-24
 
 ### Added

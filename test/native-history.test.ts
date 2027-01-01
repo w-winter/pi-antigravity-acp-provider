@@ -5,7 +5,7 @@ import path from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import protobuf from "protobufjs";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FIELD, STEP_STATUS, STEP_TYPE } from "../src/acp/native-contract.js";
 import { NativeHistoryStore, type ImportRecord } from "../src/acp/native-history.js";
@@ -108,11 +108,14 @@ describe("native history store", () => {
 			const prefix = native.counts(id);
 			insert.run(1, generation(665_130, 0, true));
 			insert.run(2, generation(3000, 50_000, false));
-			expect(native.promptStats(id, prefix)).toEqual({
+			const report = vi.fn();
+			const stats = native.promptStats(id, prefix, undefined, report);
+			expect(stats).toEqual({
 				firstInput: 665_130, firstCacheRead: 0, nativeGenerations: 2, nativeTruncation: true, nativeCheckpoint: false,
 			});
 			db.prepare("INSERT INTO steps (idx, step_type, status, step_payload) VALUES (1, 23, 3, ?)").run(new Uint8Array());
-			expect(native.promptStats(id, prefix).nativeCheckpoint).toBe(true);
+			expect(native.promptStats(id, prefix, stats, report).nativeCheckpoint).toBe(true);
+			expect(report.mock.calls.map(([index]) => index)).toEqual([1, 2]);
 			expect((await native.inspectSource(id)).copyLimit).toBe(1);
 		} finally { db.close(); }
 	});

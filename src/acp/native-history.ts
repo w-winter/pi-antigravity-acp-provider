@@ -7,6 +7,7 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 
 import { PI_MCP_SERVER_NAME } from "../mcp/bridge.js";
+import { effortFromName, validModelId, type ModelEffort } from "../models.js";
 import { removeConversation, resolveAntigravityAcpDirectory } from "./antigravity.js";
 import { AntigravityAcpError, errorMessage } from "./errors.js";
 import {
@@ -34,6 +35,11 @@ export type NativePromptStats = {
 	nativeGenerations: number;
 	nativeCheckpoint: boolean;
 	nativeTruncation: boolean;
+};
+
+export type GenerationModel = {
+	responseModel: string | null;
+	recordedEffort: ModelEffort | null;
 };
 
 export interface ImportMedia {
@@ -158,8 +164,11 @@ export class NativeHistoryStore {
 		}
 	}
 
-	/** Read only generations added since the last tool handoff, retaining the first request's cache split. */
-	promptStats(id: string, from: NativeBoundary, previous?: NativePromptStats): NativePromptStats {
+	/** Report each new generation in index order, retaining the first request's cache split across handoffs. */
+	promptStats(
+		id: string, from: NativeBoundary, previous: NativePromptStats | undefined,
+		report: (index: number, model: GenerationModel) => void,
+	): NativePromptStats {
 		const db = this.openSource(id);
 		try {
 			const stats = previous ? { ...previous } : {
@@ -167,7 +176,7 @@ export class NativeHistoryStore {
 			};
 			const rows = db.prepare("SELECT data FROM gen_metadata WHERE idx >= ? ORDER BY idx");
 			for (const row of rows.iterate(from.generators + stats.nativeGenerations)) {
-				readGeneration(blob(row.data), stats);
+				report(from.generators + stats.nativeGenerations, readGeneration(blob(row.data), stats));
 				stats.nativeGenerations++;
 			}
 			stats.nativeCheckpoint = hasCheckpoint(db, from.steps);
@@ -392,23 +401,52 @@ function hasCheckpoint(db: DatabaseSync, firstStep: number): boolean {
 	return db.prepare("SELECT 1 FROM steps WHERE idx >= ? AND step_type = ? LIMIT 1").get(firstStep, STEP_TYPE.checkpoint) !== undefined;
 }
 
-function readGeneration(data: Uint8Array, stats: NativePromptStats): void {
+// agy 1.6.4 records Neon's tier in ModelUsageStats.model, even though response_model omits it.
+const NEON_EFFORT = new Map<number, ModelEffort>([[1532, "high"], [1533, "medium"], [1534, "low"], [1535, "xhigh"]]);
+
+function readGeneration(data: Uint8Array, stats: NativePromptStats): GenerationModel {
 	const model = FIELD.chatModelMetadata;
 	const fields = collectFields(data, {
-		[FIELD.generatorMetadata.chatModel]: { [model.usage]: true, [model.chatStart]: { [FIELD.chatStart.contextWindow]: true } },
+		[FIELD.generatorMetadata.chatModel]: {
+			[model.usage]: true, [model.chatStart]: { [FIELD.chatStart.contextWindow]: true },
+			[model.responseModel]: true, [model.modelDisplayName]: true,
+		},
 	});
+	let responseModel: string | null = null;
+	let usage: Uint8Array | undefined;
+	let displayName: Uint8Array | undefined;
 	for (const { path, value } of fields) {
 		if (path[1] === model.chatStart) {
 			if (varintField(value, FIELD.contextWindow.truncationReason) === TRUNCATION_MAX_TOKEN_LIMIT) stats.nativeTruncation = true;
-		} else if (stats.nativeGenerations === 0) {
-			const input = varintField(value, FIELD.modelUsage.input);
-			const cached = varintField(value, FIELD.modelUsage.cacheRead);
-			// Protobuf omits zero counters. No input counters at all means the request was not metered.
-			if (input === undefined && cached === undefined) continue;
-			stats.firstInput = input ?? 0;
-			stats.firstCacheRead = cached ?? 0;
+		} else if (path[1] === model.responseModel) {
+			const id = Buffer.from(value).toString();
+			if (validModelId(id)) responseModel = id;
+		} else if (path[1] === model.modelDisplayName) {
+			displayName = value;
+		} else {
+			usage = value;
 		}
 	}
+	if (usage && stats.nativeGenerations === 0) readFirstInput(usage, stats);
+	const recordedEffort = generationEffort(responseModel, usage, displayName);
+	return { responseModel, recordedEffort: recordedEffort ?? null };
+}
+
+function generationEffort(responseModel: string | null, usage: Uint8Array | undefined, displayName: Uint8Array | undefined) {
+	if (responseModel === "gemini-4-neon") {
+		const id = usage && varintField(usage, FIELD.modelUsage.model);
+		return id === undefined ? undefined : NEON_EFFORT.get(id);
+	}
+	return displayName && effortFromName(Buffer.from(displayName).toString())?.effort;
+}
+
+function readFirstInput(usage: Uint8Array, stats: NativePromptStats): void {
+	const input = varintField(usage, FIELD.modelUsage.input);
+	const cached = varintField(usage, FIELD.modelUsage.cacheRead);
+	// Protobuf omits zero counters. No input counters at all means the request was not metered.
+	if (input === undefined && cached === undefined) return;
+	stats.firstInput = input ?? 0;
+	stats.firstCacheRead = cached ?? 0;
 }
 
 function readBoundary(db: DatabaseSync): NativeBoundary {

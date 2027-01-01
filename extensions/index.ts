@@ -390,8 +390,10 @@ function formatHistoryEvents(status: HistoryEventStatus): string {
 	const idle = prompt.idleSeconds === null ? "" : ` after ${Math.round(prompt.idleSeconds)}s idle`;
 	return [
 		event,
-		`Last ACP turn this process (${prompt.model}, agy ${prompt.cliVersion}): ${route}${idle}; ${copiedMessages} copied, ${importedMessages} imported; ` +
+		`Last ACP turn this process (requested ${prompt.model}, agy ${prompt.cliVersion}): ${route}${idle}; ${copiedMessages} copied, ${importedMessages} imported; ` +
 			`${input ?? "unknown"} fresh, ${cacheRead ?? "unknown"} cached${share}`,
+		`Last response: ${prompt.responseModel ?? "unverified"}, recorded effort: ${prompt.recordedEffort ?? "unknown"}; ` +
+			`${prompt.modelMismatches} mismatch${prompt.modelMismatches === 1 ? "" : "es"}, ${prompt.unverifiedGenerations} unverified`,
 		`First request: ${prompt.firstInput ?? "unknown"} fresh, ${prompt.firstCacheRead ?? "unknown"} cached`,
 	].join("\n");
 }
