@@ -237,6 +237,7 @@ describe("Antigravity built-in tools", () => {
 			const readOnlyNote = preferMcpNote(["read"]);
 			expect(readOnlyNote).not.toContain("mcp_pi-bridge_pi_edit");
 			expect(readOnlyNote).not.toContain("mcp_pi-bridge_pi_codemode");
+			expect(readOnlyNote).not.toContain("serially");
 			const first = await drain(runtime.stream(model, { tools: [tool("read"), omittedEdit], messages: [user("inspect")] }, { sessionId: "prefer-mcp-tools", apiKey: "test-key" }));
 			expect(first.stopReason).toBe("stop");
 			expect(sentOptions()).toEqual(optionsWith(readOnlyNote));
@@ -245,6 +246,8 @@ describe("Antigravity built-in tools", () => {
 			const fullNote = preferMcpNote(["read", "edit", "codemode"]);
 			expect(fullNote).toContain("mcp_pi-bridge_pi_edit");
 			expect(fullNote).toContain("mcp_pi-bridge_pi_codemode");
+			expect(fullNote).toContain("Multiple mcp_ calls in one turn run serially.");
+			expect(fullNote).toContain("Promise.all or Promise.allSettled");
 			const second = await drain(runtime.stream(model, { tools: [tool("codemode"), tool("edit"), tool("read")], messages: [user("inspect"), first, user("now edit", 2)] }, { sessionId: "prefer-mcp-tools", apiKey: "test-key" }));
 			expect(second.stopReason).toBe("stop");
 			expect(sentOptions()).toEqual(optionsWith(fullNote));

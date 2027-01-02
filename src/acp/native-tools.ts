@@ -44,7 +44,7 @@ export function preferMcpNote(declaredPiTools: readonly string[]): string {
 	}
 	if (declared.has("codemode")) {
 		rules.push(
-			`- When you need multiple independent tool calls, chained tool steps, or filtered slices of large output, prefer ${declaredPiTool("codemode")} over issuing many separate calls.`,
+			`- Multiple mcp_ calls in one turn run serially. Use ${declaredPiTool("codemode")} for parallel calls (Promise.all or Promise.allSettled), chained steps, or filtered output.`,
 		);
 	}
 	rules.push(

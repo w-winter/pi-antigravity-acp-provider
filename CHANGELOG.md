@@ -8,6 +8,10 @@ This file lists notable changes to this fork, newest first. The fork has no vers
 
 - Pi warns when Antigravity reports a different model or reasoning level than requested. `/antigravity-acp doctor` and `/antigravity-acp status` show the last turn's results, and `history-events.jsonl` records each mismatch.
 
+### Changed
+
+- Antigravity runs multiple MCP calls from one turn serially. When `codemode` is declared, the `preferMcp` note now names that constraint and directs parallel calls through `codemode` with `Promise.all` or `Promise.allSettled`.
+
 ## 2026-12-24
 
 ### Added
